@@ -5,7 +5,26 @@ import {
   buildLongNightFallback,
   bitterPathConsequences,
   isLongNightForbidden,
+  anthropicCostUsd,
 } from "../src/anthropic";
+
+describe("anthropicCostUsd — per-call spend pricing (visibility, not billing)", () => {
+  it("prices input + output tokens at Haiku rates", () => {
+    // 1M input @ $1 + 1M output @ $5 = $6.00
+    expect(anthropicCostUsd({ input_tokens: 1_000_000, output_tokens: 1_000_000 })).toBeCloseTo(6.0, 6);
+  });
+  it("a typical event call (~1500 in / 800 out) is a fraction of a cent", () => {
+    const c = anthropicCostUsd({ input_tokens: 1500, output_tokens: 800 });
+    expect(c).toBeGreaterThan(0);
+    expect(c).toBeLessThan(0.01);
+  });
+  it("treats missing usage / fields as zero (never NaN)", () => {
+    expect(anthropicCostUsd(undefined)).toBe(0);
+    expect(anthropicCostUsd({})).toBe(0);
+    expect(anthropicCostUsd({ input_tokens: 100 })).toBeGreaterThan(0);
+    expect(Number.isNaN(anthropicCostUsd({ output_tokens: undefined }))).toBe(false);
+  });
+});
 
 describe("pickFallbackKey — cause-keyed Bitter Path fallback dispatch", () => {
   it("maps disease causes to 'disease'", () => {

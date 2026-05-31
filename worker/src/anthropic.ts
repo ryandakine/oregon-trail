@@ -3,6 +3,45 @@ import type { EventResponse, ToneTier } from "./types";
 const ANTHROPIC_URL = "https://api.anthropic.com/v1/messages";
 const MODEL = "claude-haiku-4-5-20251001";
 
+// Claude Haiku 4.5 pricing, USD per million tokens. VERIFY against current
+// Anthropic pricing before trusting the dollar figures — this is for spend
+// VISIBILITY/alerting, not billing. The hard ceiling is the Anthropic account
+// spend budget (CLAUDE.md §4.5), not this. Zero server state by design.
+const HAIKU_INPUT_USD_PER_MTOK = 1.0;
+const HAIKU_OUTPUT_USD_PER_MTOK = 5.0;
+
+export interface AnthropicUsage {
+  input_tokens?: number;
+  output_tokens?: number;
+}
+
+/** Approximate USD cost of one Anthropic call from its usage block. */
+export function anthropicCostUsd(usage: AnthropicUsage | undefined): number {
+  const inTok = usage?.input_tokens ?? 0;
+  const outTok = usage?.output_tokens ?? 0;
+  return (inTok / 1_000_000) * HAIKU_INPUT_USD_PER_MTOK + (outTok / 1_000_000) * HAIKU_OUTPUT_USD_PER_MTOK;
+}
+
+/**
+ * Structured per-call spend log line. Zero server state — observable via
+ * `wrangler tail` / Logpush, and the substrate a daily spend alert sums over.
+ * Logs only successful calls: a failed-then-retried attempt's tokens are not
+ * counted here, so this under-counts retried calls (fine for visibility; would
+ * matter only if this ever backed an enforced cap).
+ */
+function logAnthropicSpend(usage: AnthropicUsage | undefined, label: string | undefined): void {
+  console.log(
+    JSON.stringify({
+      event: "anthropic_spend",
+      label: label ?? "unknown",
+      model: MODEL,
+      input_tokens: usage?.input_tokens ?? 0,
+      output_tokens: usage?.output_tokens ?? 0,
+      cost_usd: Number(anthropicCostUsd(usage).toFixed(6)),
+    }),
+  );
+}
+
 const ALLOWED_CONSEQUENCE_KEYS = new Set([
   "health", "food", "ammo", "clothing", "spare_parts",
   "medicine", "money", "oxen", "morale", "miles", "days",
@@ -17,7 +56,7 @@ export async function callAnthropic(
   system: string,
   user: string,
   apiKey: string,
-  opts?: { maxTokens?: number; timeout?: number },
+  opts?: { maxTokens?: number; timeout?: number; label?: string },
 ): Promise<string> {
   const maxTokens = opts?.maxTokens ?? 800;
   const baseTimeout = opts?.timeout ?? 8000;
@@ -49,7 +88,9 @@ export async function callAnthropic(
       if (response.ok) {
         const data = (await response.json()) as {
           content: Array<{ type: string; text: string }>;
+          usage?: AnthropicUsage;
         };
+        logAnthropicSpend(data.usage, opts?.label);
         return data.content[0].text;
       }
 
@@ -495,6 +536,7 @@ Write The Long Night scene. Follow all voice constraints. Return JSON.`;
     const raw = await callAnthropic(LONG_NIGHT_SYSTEM_PROMPT, user, apiKey, {
       maxTokens: 500,
       timeout: 8000,
+      label: "long_night",
     });
     const parsed = parseEventResponse(raw);
     // Post-parse guard: reject any output that trips the forbidden-category

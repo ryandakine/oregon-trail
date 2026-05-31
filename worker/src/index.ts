@@ -174,7 +174,7 @@ async function runCanary(env: Env): Promise<void> {
       "Reply with the single word: OK.",
       "ping",
       env.ANTHROPIC_API_KEY,
-      { maxTokens: 8, timeout: 8000 },
+      { maxTokens: 8, timeout: 8000, label: "canary" },
     );
     if (typeof raw === "string" && raw.trim().length > 0) {
       console.log("canary_ok", JSON.stringify({ ts: new Date().toISOString() }));
@@ -381,6 +381,7 @@ async function handleAdvance(
           prompt.system,
           prompt.user,
           env.ANTHROPIC_API_KEY,
+          { label: "event" },
         );
         eventData = parseEventResponse(raw);
         eventSource = "llm";
@@ -724,7 +725,7 @@ Write in period-appropriate style. Include a dramatic headline personalized to t
         "You are the editor of the Independence Gazette, 1848. Write frontier newspaper articles.",
         prompt,
         env.ANTHROPIC_API_KEY,
-        { maxTokens: 600 },
+        { maxTokens: 600, label: "newspaper" },
       );
       const stripped = raw.replace(/```(?:json)?\s*([\s\S]*?)```/g, "$1").trim();
       const parsed = JSON.parse(stripped);
@@ -791,7 +792,7 @@ async function handleEpitaph(
         "You write gravestone inscriptions for Oregon Trail emigrants, 1848. One line only. Period appropriate. Solemn.",
         `Write a one-line gravestone inscription for ${death.name}, who died of ${death.cause} on ${death.date} on the Oregon Trail. Return only the inscription text, no quotes or formatting.`,
         env.ANTHROPIC_API_KEY,
-        { maxTokens: 60, timeout: 5000 },
+        { maxTokens: 60, timeout: 5000, label: "epitaph" },
       );
       return jsonResponse({ epitaph: raw.trim() }, 200, origin);
     } catch (e) {
