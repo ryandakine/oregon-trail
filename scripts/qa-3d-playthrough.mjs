@@ -108,8 +108,14 @@ for (let i = 0; i < TICKS; i++) {
       if (!(await waitLeave('RIVER', 5000))) { problems.push('RIVER: clicking Ford then Continue did not leave the river'); break; }
     }
   } else if (s === 'LANDMARK') {
-    // Continue is the last button; forts have five across, natural landmarks three.
-    const p = await at((await ev(() => window.engine.currentLandmark?.type)) === 'natural' ? 480 : 567, 407);
+    // Continue is the right-most button; how many sit beside it depends on the
+    // landmark type, so read its real centre from the game.
+    const c = await ev(() => {
+      const btns = window.k.get('*').filter((o) => o.area && o.pos.y > 300 && o.width);
+      const b = btns.sort((m, n) => n.pos.x - m.pos.x)[0];
+      return b ? [b.pos.x + b.width / 2, b.pos.y + b.height / 2] : [567, 407];
+    });
+    const p = await at(c[0], c[1]);
     if (p.top.includes('three-canvas')) problems.push('LANDMARK: 3D canvas is on top of the Continue button');
     await page.mouse.click(p.x, p.y);
     if (!(await waitLeave('LANDMARK', 6000))) {
