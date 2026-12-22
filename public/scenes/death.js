@@ -136,12 +136,22 @@ export default function register(k, engine) {
       k.color(50, 50, 50),
     ]);
 
-    // Cause of death
+    // Cause of death — hangs down from under the date. A cause can be a whole
+    // event title, so long ones get smaller, then lose words, to stay on the stone.
+    const causeTop = stoneY + 115;
+    const fitCause = (text, size) =>
+      k.formatText({ text, size, width: stoneW - 8, align: "center" }).height <= stoneY + stoneH - causeTop;
+    let causeText = `Died of ${cause}`;
+    const causeSize = fitCause(causeText, 13) ? 13 : 10;
+    while (!fitCause(causeText, causeSize) && causeText.includes(" ")) {
+      causeText = `${causeText.slice(0, causeText.lastIndexOf(" "))}...`;
+    }
     k.add([
-      k.text(`Died of ${cause}`, { size: 14 }),
-      k.pos(W / 2, stoneY + 130),
-      k.anchor("center"),
+      k.text(causeText, { size: causeSize, width: stoneW - 8, align: "center" }),
+      k.pos(W / 2, causeTop),
+      k.anchor("top"),
       k.color(50, 50, 50),
+      "causeOfDeath",
     ]);
 
     // Header text

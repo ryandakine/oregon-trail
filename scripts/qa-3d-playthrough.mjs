@@ -91,9 +91,10 @@ for (let i = 0; i < TICKS; i++) {
   }
   if (s === 'TRAVEL') {
     if (!hunted && i > 3) { // one hunting trip, by keyboard, as a player would
-      hunted = true;
       await page.keyboard.press('h');
-      if (await waitLeave('TRAVEL', 3000)) continue;
+      const left = await waitLeave('TRAVEL', 3000);
+      hunted = (await state()) === 'HUNTING'; // a day already under way can win the race; try again later
+      if (left) continue;
     }
     await ev(() => window.engine.advance());
     await page.waitForTimeout(900);
@@ -155,6 +156,7 @@ await browser.close();
 // A run that never reached the trail, or never crossed a river, proved nothing.
 if (!seen.TRAVEL) problems.push('the game never reached the trail (setup or story service failed)');
 if (!seen.RIVER) problems.push('no river crossing was reached');
+if (!seen.HUNTING) problems.push('no hunt was reached');
 if (errs.length) problems.push(`game errors: ${errs.join('; ')}`);
 if (problems.length) console.log(JSON.stringify({ FAILED: problems }));
 process.exit(problems.length || pageErrors.length ? 1 : 0);

@@ -174,6 +174,22 @@ describe("3D mode is playable", () => {
     });
   }
 
+  it("death: the cause stays on the stone, under the date, however long it is", async () => {
+    // Centred text grew upward as it wrapped and printed over the name and date.
+    const causes = ["cholera", "exhaustion after fording the swollen river in a late spring storm", "x ".repeat(200).trim()];
+    for (const cause of causes) {
+      await enter("death", "DEATH", { name: "Bartholomew", cause, date: "1848-07-12" });
+      const box = await h.page.evaluate(() => {
+        const [o] = (window.k as unknown as { get(tag: string): Array<{ pos: { y: number }; height: number; anchor: string; text: string }> }).get("causeOfDeath");
+        return { top: o.pos.y, bottom: o.pos.y + o.height, anchor: o.anchor, text: o.text };
+      });
+      expect(box.anchor).toBe("top");
+      expect(box.top).toBeGreaterThanOrEqual(252); // the date is centred on 245, 12 tall
+      expect(box.bottom).toBeLessThanOrEqual(300); // foot of the stone
+      expect(box.text).toMatch(/^Died of \w/);
+    }
+  });
+
   it("nothing the player came to see is behind a hill, and the river stays in its bed", async () => {
     // Both spots were broken: at this hunt a hill hid every animal, and this
     // river stood a metre above the ground the wagon was parked on.
@@ -184,29 +200,32 @@ describe("3D mode is playable", () => {
         camera: { position: V }; scene: { children: Array<{ position: V; isGroup?: boolean }> };
         terrain: { heightAt(x: number, z: number): number }; caravanY: number; river: { waterY: number } | null;
       } }).__three;
-      const d = 17.5;
-      t.setMiles(0); t.preset("travel"); t.freezeAt(d);
-      const before = new Set(t.scene.children);
-      t.preset("hunting"); t.freezeAt(d);
-      const animals = t.scene.children.filter((o) => !before.has(o) && o.isGroup);
-      const c = t.camera.position;
-      const hidden = animals.filter((a) => {
-        for (let f = 0; f < 0.9; f += 0.02) {
-          const at = (k: "x" | "z") => c[k] + (a.position[k] - c[k]) * f;
-          if (t.terrain.heightAt(at("x"), d + at("z")) > c.y + (a.position.y + 1 - c.y) * f) return true;
-        }
-        return false;
-      }).length;
-      t.preset("travel"); t.freezeAt(22);
+      // The second spot needs the camera's check of each single animal; the
+      // first is cleared by the general camera raise alone.
+      const hunts = [[0, 17.5], [800, 175]].map(([miles, d]) => {
+        t.setMiles(miles); t.preset("travel"); t.freezeAt(d);
+        const before = new Set(t.scene.children);
+        t.preset("hunting"); t.freezeAt(d);
+        const animals = t.scene.children.filter((o) => !before.has(o) && o.isGroup);
+        const c = t.camera.position;
+        const hidden = animals.filter((a) => {
+          for (let f = 0; f < 0.9; f += 0.02) {
+            const at = (k: "x" | "z") => c[k] + (a.position[k] - c[k]) * f;
+            if (t.terrain.heightAt(at("x"), d + at("z")) > c.y + (a.position.y + 1 - c.y) * f) return true;
+          }
+          return false;
+        }).length;
+        return { animals: animals.length, hidden };
+      });
+      t.setMiles(0); t.preset("travel"); t.freezeAt(22);
       t.preset("river", { widthFt: 900, fordDifficulty: 3 }); t.freezeAt(22);
       const wide = { water: t.river!.waterY, wagon: t.caravanY };
       t.preset("river", { widthFt: 60, fordDifficulty: 1 }); // straight on to the next river
       const narrow = t.river!.waterY;
       t.preset("travel"); t.unfreeze();
-      return { animals: animals.length, hidden, wide, narrow };
+      return { hunts, wide, narrow };
     });
-    expect(s.animals).toBe(4);
-    expect(s.hidden).toBe(0);
+    expect(s.hunts).toEqual([{ animals: 4, hidden: 0 }, { animals: 4, hidden: 0 }]);
     expect(s.wide.water).toBeLessThan(s.wide.wagon);
     expect(s.narrow).not.toBe(s.wide.water); // the second river really replaced the first
   });
