@@ -19,6 +19,7 @@
 #   scripts/deploy-pages.sh                  # full flow
 #   scripts/deploy-pages.sh --skip-tests     # smoke only (not recommended)
 #   scripts/deploy-pages.sh --smoke-only     # don't deploy; just probe prod
+#   scripts/deploy-pages.sh --preview-only   # publish a preview and smoke it; NEVER touches prod
 
 set -euo pipefail
 
@@ -27,10 +28,12 @@ cd "$REPO_ROOT"
 
 SKIP_TESTS=0
 SMOKE_ONLY=0
+PREVIEW_ONLY=0
 for arg in "$@"; do
   case "$arg" in
     --skip-tests) SKIP_TESTS=1 ;;
     --smoke-only) SMOKE_ONLY=1 ;;
+    --preview-only) PREVIEW_ONLY=1 ;;
     *) echo "unknown arg: $arg" >&2; exit 2 ;;
   esac
 done
@@ -111,6 +114,13 @@ if ! node scripts/deploy-smoke.mjs --url="$PREVIEW_URL"; then
   echo "Preview smoke FAILED. Prod NOT deployed." >&2
   echo "Preview URL (for debugging): $PREVIEW_URL" >&2
   exit 1
+fi
+
+if [ "$PREVIEW_ONLY" = 1 ]; then
+  echo ""
+  echo "=== PREVIEW ONLY — production was not touched ==="
+  echo "Preview URL: $PREVIEW_URL"
+  exit 0
 fi
 
 # ── 4. Promote to prod ───────────────────────────────────
