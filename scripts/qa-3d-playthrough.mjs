@@ -20,9 +20,24 @@ const TICKS = Number(arg('ticks', '120'));
 await mkdir(OUT, { recursive: true });
 
 const browser = await chromium.launch({ args: ['--enable-gpu', '--use-angle=gl', '--ignore-gpu-blocklist'] });
-const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 } })).newPage();
+const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 }, serviceWorkers: 'block' })).newPage();
 const pageErrors = [];
 page.on('pageerror', (e) => pageErrors.push(e.message));
+
+// The story service answers only to the live site's address, so a preview
+// cannot start a game on its own. Relay its calls from here with the live
+// origin; nothing on the service changes.
+const LIVE = 'https://trail.osi-cyber.com';
+if (!URL_.startsWith(LIVE)) {
+  await page.route('https://oregon-trail-api.trails710.workers.dev/**', async (route) => {
+    const req = route.request();
+    if (req.method() === 'OPTIONS') {
+      return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'GET,POST,OPTIONS' } });
+    }
+    const res = await route.fetch({ headers: { ...req.headers(), origin: LIVE, referer: LIVE + '/' } });
+    await route.fulfill({ response: res, headers: { ...res.headers(), 'access-control-allow-origin': '*' } });
+  });
+}
 
 await page.goto(`${URL_}/?gfx=high&qa=${Date.now()}`, { waitUntil: 'domcontentloaded' });
 await page.waitForFunction(() => !!window.k && !!window.engine, null, { timeout: 30000 });
