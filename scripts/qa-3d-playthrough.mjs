@@ -63,7 +63,8 @@ const miles = () => ev(() => window.engine.gameState?.position?.miles_traveled ?
 // Logical 640x480 game point → page pixels, plus what is on top there.
 const at = (lx, ly) => ev(([x, y]) => {
   const r = document.querySelector('canvas:not(#three-canvas)').getBoundingClientRect();
-  const px = r.left + (x / 640) * r.width, py = r.top + (y / 480) * r.height;
+  const f = Math.min(r.width / 640, r.height / 480); // 4:3 game centred in the window
+  const px = r.left + r.width / 2 + (x - 320) * f, py = r.top + r.height / 2 + (y - 240) * f;
   const top = document.elementFromPoint(px, py);
   return { x: px, y: py, top: top ? top.tagName + '#' + top.id : 'none' };
 }, [lx, ly]);

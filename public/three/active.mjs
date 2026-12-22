@@ -21,3 +21,15 @@ export function yieldSceneryTo3D(k, objects) {
   k.onUpdate(sync);
   return sync;
 }
+
+// Dark backing behind text that sits straight on the scenery. The drawn sky is
+// calm enough to read against; 3D hills and grass are not, so this shows only
+// while the 3D world is drawing. Add it before the text it backs. `when` is an
+// optional extra condition, for text that comes and goes.
+export function backingFor3D(k, { x, y, w, h, z = 0, when = () => true }) {
+  const box = k.add([k.rect(w, h, { radius: 4 }), k.pos(x, y), k.color(24, 26, 44), k.opacity(0.72), k.z(z)]);
+  const sync = () => { box.hidden = !(threeActive() && when()); };
+  sync();
+  k.onUpdate(sync);
+  return box;
+}

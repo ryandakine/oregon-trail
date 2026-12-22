@@ -301,8 +301,9 @@ for (const [scene, data] of tapScenes) {
     const spot = await page.evaluate(() => {
       const game = document.querySelector("canvas:not(#three-canvas)");
       const r = game.getBoundingClientRect();
-      const x = r.left + (130 / 640) * r.width; // centre of the Ford button
-      const y = r.top + (436 / 480) * r.height;
+      const f = Math.min(r.width / 640, r.height / 480); // 4:3 game centred in the window
+      const x = r.left + r.width / 2 + (130 - 320) * f; // centre of the Ford button
+      const y = r.top + r.height / 2 + (436 - 240) * f;
       const top = document.elementFromPoint(x, y);
       return { x, y, top: top ? top.tagName + "#" + top.id : "none", active: window.__three.active === true,
         pointer: getComputedStyle(document.getElementById("three-canvas")).pointerEvents };
@@ -323,6 +324,15 @@ for (const [scene, data] of tapScenes) {
     if (playErrors.length) findings.push({ scene: "3d-layer (river playable)", pageErrors: playErrors, kaplayErrors: [] });
     else assertClean("3d-layer (river playable)");
   }
+}
+
+// ── 7c. The authored wagon really shipped ────────────────
+// The built-in wagon covers for a missing file, which is right for a player and
+// wrong for a deploy: a build that lost the model must not pass.
+{
+  const model = await page.waitForFunction(() => window.__three?.wagonModel === "glb", null, { timeout: 20000 })
+    .then(() => "glb", () => "procedural");
+  if (model !== "glb") findings.push({ scene: "3d-layer (wagon model)", pageErrors: ["assets/models/wagon.glb did not load; the built-in wagon is standing in"], kaplayErrors: [] });
 }
 
 // ── 8. Painted travel scene (the default 2D look) ────────

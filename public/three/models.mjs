@@ -304,21 +304,26 @@ export function createWagon({ textures, outline = true } = {}) {
     const size = new THREE.Vector3();
     const next = found.map((node) => ({ node, r: box.setFromObject(node).getSize(size).y / 2 }));
     if (next.some((w) => !(w.r > 0))) throw new Error('wagon model has a wheel with no size');
+    if (!(box.setFromObject(body).getSize(size).length() > 0)) throw new Error('wagon model has an empty `body`');
     // Collect first: outlined() adds a hull child, and traversing while adding
     // would walk into that hull and overwrite its ink material.
     const meshes = [];
     root.traverse((o) => { if (o.isMesh) meshes.push(o); });
-    for (const o of meshes) {
-      const src = Array.isArray(o.material) ? o.material[0] : o.material;
+    const restyle = (src, hasUv) => {
       const name = src.name || '';
-      if (name.startsWith('canvas')) o.material = clothMat;
-      else if (name.startsWith('plank') && o.geometry.attributes.uv) o.material = woodMat;
-      else if (name.startsWith('iron')) o.material = toon(C.iron, { emissive: C.ironGlint, emissiveIntensity: 0.9 });
-      else o.material = toon(src.color ? src.color.getHex() : C.wood, { side: src.side });
+      if (name.startsWith('canvas')) return clothMat;
+      if (name.startsWith('plank') && hasUv) return woodMat;
+      if (name.startsWith('iron')) return toon(C.iron, { emissive: C.ironGlint, emissiveIntensity: 0.9 });
+      return toon(src.color ? src.color.getHex() : C.wood, { side: src.side });
+    };
+    for (const o of meshes) {
+      const hasUv = !!o.geometry.attributes.uv;
+      const src = [].concat(o.material);
+      o.material = Array.isArray(o.material) ? src.map((m) => restyle(m, hasUv)) : restyle(o.material, hasUv);
       shadowed(o);
       // Ink the plank masses only; the cloth is double-sided, and a hull
       // around an open shell shows through from the inside.
-      if (outline && name.startsWith('plank')) outlined(o);
+      if (outline && src.every((m) => (m.name || '').startsWith('plank'))) outlined(o);
     }
     for (const child of group.children) if (child !== lantern) child.visible = false;
     group.add(root);

@@ -78,16 +78,19 @@ const fort = {
 const SHOTS = [
   ['travel', 'TRAVEL', null],
   ['river', 'RIVER', river],
+  ['river-wide', 'RIVER', { ...river, name: 'South Platte River Crossing', width_ft: 900, ford_difficulty: 5, miles: 800 }],
   ['landmark', 'LANDMARK', fort],
   ['hunting', 'HUNTING', null],
+  ['hunting-foothills', 'HUNTING', { miles: 1200 }],
   ['death', 'DEATH', { name: 'Beth', cause: 'cholera', date: '1848-05-12' }],
   ['arrival', 'ARRIVAL', null],
 ];
 
 for (const [scene, state, data] of SHOTS) {
   await page.evaluate(([s, st, d]) => {
+    window.engine.signedState.state.position.miles_traveled = d?.miles ?? 100;
     window.engine.emit('stateChange', { from: 'TRAVEL', to: st, data: d || {} });
-    window.k.go(s, d);
+    window.k.go(s.split('-')[0], d);
   }, [scene, state, data]);
   await page.waitForTimeout(1500);
   const info = await page.evaluate(async () => {

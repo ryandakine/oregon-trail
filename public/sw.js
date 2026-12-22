@@ -97,7 +97,11 @@ self.addEventListener('fetch', (e) => {
     caches.match(e.request).then((cached) => {
       if (cached) return cached;
       return fetch(e.request).then((response) => {
-        if (response.ok) {
+        // The host answers a missing file with the home page and a 200. Caching
+        // that under a script's or model's name would break it for the whole
+        // life of this cache, so web pages are kept only for page visits.
+        const isPage = (response.headers.get('content-type') || '').includes('text/html');
+        if (response.ok && (!isPage || e.request.mode === 'navigate')) {
           const clone = response.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(e.request, clone));
         }

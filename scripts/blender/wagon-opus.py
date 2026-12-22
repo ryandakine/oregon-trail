@@ -1,7 +1,7 @@
 """1840s prairie schooner, built entirely in code.
 
 Run from the repo root:
-  blender --background --python scripts/blender/wagon-opus.py -- public/assets/models/wagon-opus.glb
+  blender --background --python scripts/blender/wagon-opus.py -- scripts/blender/wagon-opus.glb
 
 Blender space: X = length (tongue toward -X), Y = width, Z = up, ground at z=0.
 Exports `body` plus wheel_rl / wheel_rr / wheel_fl / wheel_fr (origin at the hub, axle along Y).
@@ -15,7 +15,7 @@ import bpy
 from mathutils import Vector as V
 
 OUT = os.path.abspath(sys.argv[sys.argv.index("--") + 1] if "--" in sys.argv
-                      else "public/assets/models/wagon-opus.glb")
+                      else "scripts/blender/wagon-opus.glb")
 
 # name: (sRGB hex, roughness, metallic)
 MATS = {

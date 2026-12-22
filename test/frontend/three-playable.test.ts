@@ -8,11 +8,11 @@
 // world is really drawing — otherwise every "controls work" check below would
 // pass trivially in a silent 2D fallback.
 //
-// Set OT_GPU=1 to run on the machine's real GPU; the default is the headless
-// software renderer, which is what CI has.
+// Runs on the real GPU locally and in software on CI (see GPU_ARGS).
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { startHarness, type Harness } from "./harness";
+import type { Route } from "playwright";
+import { startHarness, GPU_ARGS, SMALL_3D_WINDOW, type Harness } from "./harness";
 import * as riverFx from "./fixtures/river";
 import * as landmarkFx from "./fixtures/landmark";
 
@@ -39,7 +39,8 @@ describe("3D mode is playable", () => {
   let h: Harness;
 
   beforeAll(async () => {
-    h = await startHarness(process.env.OT_GPU ? { args: ["--enable-gpu", "--use-angle=gl", "--ignore-gpu-blocklist"] } : {});
+    h = await startHarness({ args: GPU_ARGS });
+    await h.page.setViewportSize(SMALL_3D_WINDOW);
     await h.page.goto(`${h.url}/?gfx=high`, { waitUntil: "domcontentloaded" });
     await h.page.waitForFunction(() => !!window.k && !!window.engine, { timeout: 15000 });
     await h.page.waitForFunction(() => (window as unknown as { __three?: { ready: boolean } }).__three?.ready === true, { timeout: 30000 });
@@ -48,20 +49,40 @@ describe("3D mode is playable", () => {
 
   afterAll(async () => { await h?.stop(); });
 
-  // What real play does: the engine announces the state, main.js switches scene.
+  // What real play does: the engine announces the state and main.js alone
+  // switches the scene. Checking the scene name keeps that bridge honest.
   async function enter(scene: string, state: string, data: unknown) {
-    await h.page.evaluate(([s, st, d]) => {
+    await h.page.evaluate(([st, d]) => {
       window.engine.emit("stateChange", { from: "TRAVEL", to: st, data: d || {} });
-      (window.k as unknown as { go(n: string, d?: unknown): void }).go(s as string, d);
-    }, [scene, state, data] as [string, string, unknown]);
+    }, [state, data] as [string, unknown]);
     await h.page.waitForTimeout(600);
+    expect(await h.page.evaluate(() => (window.k as unknown as { getSceneName(): string }).getSceneName())).toBe(scene);
   }
 
-  // Logical 640x480 game coordinates → real page pixels on the game canvas.
+  // Swap an engine method for a recorder, click a point, return what was called.
+  async function clickCalls(method: string, x: number, y: number) {
+    await h.page.evaluate((m) => {
+      const w = window as unknown as { __calls: unknown[][]; engine: Record<string, unknown> };
+      w.__calls = [];
+      w.engine[m] = (...a: unknown[]) => { w.__calls.push(a); };
+    }, method);
+    const p = await gamePoint(x, y);
+    await h.page.mouse.click(p.x, p.y);
+    await h.page.waitForTimeout(200);
+    return h.page.evaluate((m) => {
+      const w = window as unknown as { __calls: unknown[][]; engine: Record<string, unknown> };
+      delete w.engine[m]; // back to the real method on the prototype
+      return w.__calls;
+    }, method);
+  }
+
+  // Logical 640x480 game coordinates → real page pixels. The canvas fills the
+  // window and the game sits centred inside it at 4:3, with bars at the sides.
   async function gamePoint(x: number, y: number) {
     return h.page.evaluate(([lx, ly]) => {
       const r = document.querySelector("canvas:not(#three-canvas)")!.getBoundingClientRect();
-      return { x: r.left + (lx / 640) * r.width, y: r.top + (ly / 480) * r.height };
+      const f = Math.min(r.width / 640, r.height / 480);
+      return { x: r.left + r.width / 2 + (lx - 320) * f, y: r.top + r.height / 2 + (ly - 240) * f };
     }, [x, y]);
   }
 
@@ -137,6 +158,85 @@ describe("3D mode is playable", () => {
     expect(await riverChoices()).toEqual(["caulk"]);
   });
 
+  // One control per remaining screen, by real mouse. Coordinates are the centre
+  // of the drawn button in the game's 640x480 frame.
+  const CLICKS: Array<[scene: string, state: string, data: unknown, what: string, method: string, x: number, y: number, args: unknown[]]> = [
+    ["travel", "TRAVEL", null, "Hunt", "startHunt", 54, 417, []],
+    ["landmark", "LANDMARK", landmarkFx.fort, "Continue", "resolveLandmark", 567, 407, ["continue"]],
+    ["hunting", "HUNTING", null, "Quick (5)", "submitHunt", 104, 167, [5]],
+    ["death", "DEATH", WORLD[4][2], "tap to continue", "transition", 320, 450, ["TRAVEL"]],
+    ["arrival", "ARRIVAL", null, "Read Newspaper", "generateNewspaper", 210, 445, []],
+  ];
+  for (const [scene, state, data, what, method, x, y, args] of CLICKS) {
+    it(`${scene}: a real mouse click on ${what} reaches the game`, async () => {
+      await enter(scene, state, data);
+      expect(await clickCalls(method, x, y)).toEqual([args]);
+    });
+  }
+
+  it("nothing the player came to see is behind a hill, and the river stays in its bed", async () => {
+    // Both spots were broken: at this hunt a hill hid every animal, and this
+    // river stood a metre above the ground the wagon was parked on.
+    const s = await h.page.evaluate(() => {
+      type V = { x: number; y: number; z: number };
+      const t = (window as unknown as { __three: {
+        setMiles(m: number): void; preset(n: string, o?: unknown): void; freezeAt(d: number): void; unfreeze(): void;
+        camera: { position: V }; scene: { children: Array<{ position: V; isGroup?: boolean }> };
+        terrain: { heightAt(x: number, z: number): number }; caravanY: number; river: { waterY: number } | null;
+      } }).__three;
+      const d = 17.5;
+      t.setMiles(0); t.preset("travel"); t.freezeAt(d);
+      const before = new Set(t.scene.children);
+      t.preset("hunting"); t.freezeAt(d);
+      const animals = t.scene.children.filter((o) => !before.has(o) && o.isGroup);
+      const c = t.camera.position;
+      const hidden = animals.filter((a) => {
+        for (let f = 0; f < 0.9; f += 0.02) {
+          const at = (k: "x" | "z") => c[k] + (a.position[k] - c[k]) * f;
+          if (t.terrain.heightAt(at("x"), d + at("z")) > c.y + (a.position.y + 1 - c.y) * f) return true;
+        }
+        return false;
+      }).length;
+      t.preset("travel"); t.freezeAt(22);
+      t.preset("river", { widthFt: 900, fordDifficulty: 3 }); t.freezeAt(22);
+      const wide = { water: t.river!.waterY, wagon: t.caravanY };
+      t.preset("river", { widthFt: 60, fordDifficulty: 1 }); // straight on to the next river
+      const narrow = t.river!.waterY;
+      t.preset("travel"); t.unfreeze();
+      return { animals: animals.length, hidden, wide, narrow };
+    });
+    expect(s.animals).toBe(4);
+    expect(s.hidden).toBe(0);
+    expect(s.wide.water).toBeLessThan(s.wide.wagon);
+    expect(s.narrow).not.toBe(s.wide.water); // the second river really replaced the first
+  });
+
+  it("losing the graphics context stands 3D down, and getting it back resumes", async () => {
+    await enter("travel", "TRAVEL", null);
+    type W = { __three: Three; __lose: { loseContext(): void; restoreContext(): void } };
+    const look = () => h.page.evaluate(() => {
+      const t = (window as unknown as W).__three;
+      return { active: t.active, scroll: t.scrollZ, display: document.getElementById("three-canvas")!.style.display };
+    });
+    await h.page.evaluate(() => {
+      const w = window as unknown as W;
+      w.__lose = (w.__three.renderer.getContext() as unknown as { getExtension(n: string): W["__lose"] }).getExtension("WEBGL_lose_context");
+      w.__lose.loseContext();
+    });
+    await h.page.waitForTimeout(300);
+    const lost = await look();
+    await h.page.waitForTimeout(500);
+    expect(lost).toMatchObject({ active: false, display: "none" });
+    expect((await look()).scroll).toBe(lost.scroll); // no hidden wagon rolling on
+    await h.page.evaluate(() => (window as unknown as W).__lose.restoreContext());
+    await h.page.waitForFunction(() => (window as unknown as W).__three.active, null, { timeout: 10000 });
+    await h.page.waitForTimeout(1500);
+    const back = await look();
+    expect(back.display).toBe("block");
+    expect(back.scroll).toBeGreaterThan(lost.scroll);
+    expect((await h.readStats()).pageErrors).toEqual([]);
+  });
+
   it("story pop-ups and the loading notice still sit above both canvases", async () => {
     const z = await h.page.evaluate(() => {
       const zi = (sel: string) => Number(getComputedStyle(document.querySelector(sel)!).zIndex) || 0;
@@ -181,7 +281,18 @@ describe("3D mode is playable", () => {
     expect(await h.page.evaluate(() => document.body.classList.contains("three-on"))).toBe(false);
     expect(after.hidden).toBeLessThan(before); // 2D riverbank is back
 
+    // A dead renderer does no more work: nothing mounted, no mood change.
+    const work = () => h.page.evaluate(() => {
+      const t = (window as unknown as { __three: { scene: { children: unknown[] }; segment: { miles: number } } }).__three;
+      return { mounted: t.scene.children.length, miles: t.segment.miles };
+    });
+    const idle = await work();
+    await h.page.evaluate(() => {
+      (window.engine as unknown as { signedState: { state: { position: { miles_traveled: number } } } }).signedState.state.position.miles_traveled = 1200;
+      window.engine.emit("daysAdvanced", { summaries: [], days: 1 });
+    });
     await enter("landmark", "LANDMARK", landmarkFx.fort);
+    expect(await work()).toEqual(idle);
     const later = await h.page.evaluate(() => ({
       active: (window as unknown as { __three: Three }).__three.active,
       display: document.getElementById("three-canvas")!.style.display,
@@ -195,10 +306,11 @@ describe("3D mode is playable", () => {
 // swaps in; with the file blocked the built-in wagon stays and 3D carries on
 // without a single error.
 describe("3D hero wagon model", () => {
-  const args = { blockServiceWorkers: true, ...(process.env.OT_GPU ? { args: ["--enable-gpu", "--use-angle=gl", "--ignore-gpu-blocklist"] } : {}) };
+  const args = { blockServiceWorkers: true, args: GPU_ARGS };
   const errorsOf = (h: Harness) => h.page.evaluate(() => ((window as unknown as { __ERRORS?: unknown[] }).__ERRORS || []).map(String));
 
   async function boot(h: Harness) {
+    await h.page.setViewportSize(SMALL_3D_WINDOW);
     await h.page.goto(`${h.url}/?gfx=high`, { waitUntil: "domcontentloaded" });
     await h.page.waitForFunction(() => !!window.k && !!window.engine, { timeout: 15000 });
     await h.page.waitForFunction(() => (window as unknown as { __three?: { ready: boolean } }).__three?.ready === true, { timeout: 30000 });
@@ -226,10 +338,43 @@ describe("3D hero wagon model", () => {
     } finally { await h.stop(); }
   }, 90000);
 
-  it("keeps the built-in wagon, with no errors, when the file is blocked", async () => {
+  it("rejects a wagon with an empty body, and keeps every material of a good one", async () => {
     const h = await startHarness(args);
     try {
       await h.page.route("**/assets/models/**", (r) => r.abort());
+      await boot(h);
+      const s = await h.page.evaluate(() => {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const { THREE, wagon } = (window as any).__three;
+        const build = (withBody: boolean) => {
+          const root = new THREE.Group();
+          const body = new THREE.Group(); body.name = "body"; root.add(body);
+          const box = new THREE.BoxGeometry(1, 1, 1);
+          if (withBody) body.add(new THREE.Mesh(box, [new THREE.MeshBasicMaterial({ color: 0xff0000 }), new THREE.MeshBasicMaterial({ color: 0x0000ff })]));
+          for (const n of ["rl", "rr", "fl", "fr"]) { const w = new THREE.Mesh(box, new THREE.MeshBasicMaterial()); w.name = "wheel_" + n; root.add(w); }
+          return { root, body };
+        };
+        let refused = "";
+        try { wagon.adoptModel(build(false).root); } catch (e) { refused = String(e); }
+        const afterBad = wagon.model;
+        const good = build(true);
+        wagon.adoptModel(good.root);
+        return { refused, afterBad, model: wagon.model, colors: good.body.children[0].material.map((m: { color: { getHex(): number } }) => m.color.getHex()) };
+      });
+      expect(s.refused).toContain("empty `body`");
+      expect(s.afterBad).toBe("procedural");
+      expect(s.model).toBe("glb");
+      expect(s.colors).toEqual([0xff0000, 0x0000ff]);
+    } finally { await h.stop(); }
+  }, 90000);
+
+  for (const [how, route] of [
+    ["is blocked", (r: Route) => r.abort()],
+    ["comes back as a web page", (r: Route) => r.fulfill({ status: 200, contentType: "text/html", body: "<!doctype html><title>home</title>" })],
+  ] as Array<[string, (r: Route) => Promise<void>]>) it(`keeps the built-in wagon, with no errors, when the file ${how}`, async () => {
+    const h = await startHarness(args);
+    try {
+      await h.page.route("**/assets/models/**", route);
       await boot(h);
       await h.page.waitForTimeout(1500);
       const s = await h.page.evaluate(() => {

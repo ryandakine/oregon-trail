@@ -51,6 +51,17 @@ export type Harness = {
   stop: () => Promise<void>;
 };
 
+// 3D suites draw in software on CI, where cost follows pixel count. Small, but
+// still wider than the game's 4:3 so the bars at the sides are in play.
+export const SMALL_3D_WINDOW = { width: 800, height: 480 };
+
+// 3D suites use the machine's real graphics card, which is several times faster
+// and is what players have. CI has none and draws in software; so does any
+// machine run with OT_GPU=0.
+export const GPU_ARGS = process.env.CI || process.env.OT_GPU === "0"
+  ? undefined
+  : ["--enable-gpu", "--use-angle=gl", "--ignore-gpu-blocklist"];
+
 export async function startHarness(opts: { args?: string[]; blockServiceWorkers?: boolean } = {}): Promise<Harness> {
   // 1. Server — inline like the working debug test. No fancy wrappers.
   const server: Server = createServer((req, res) => {

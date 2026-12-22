@@ -1,5 +1,5 @@
 import { seededRng } from "../lib/draw.mjs";
-import { yieldSceneryTo3D } from "../three/active.mjs";
+import { threeActive, yieldSceneryTo3D, backingFor3D } from "../three/active.mjs";
 
 function hashSeed(str) {
   let h = 0;
@@ -145,11 +145,12 @@ export default function register(k, engine) {
     ]);
 
     // Header text
+    backingFor3D(k, { x: W / 2 - 120, y: 30, w: 240, h: 40 });
     k.add([
       k.text("REST IN PEACE", { size: 24 }),
       k.pos(W / 2, 50),
       k.anchor("center"),
-      k.color(178, 34, 34),
+      k.color(...(threeActive() ? [240, 110, 100] : [178, 34, 34])),
     ]);
 
     // Epitaph area — typewriter effect
