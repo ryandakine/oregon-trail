@@ -611,15 +611,15 @@ function buildSilhouetteRing({ seed, segments, radius, baseHeight, variance, bot
 const RIDGE_SEED     = 0x51D6E17;
 const RIDGE_SEGMENTS = 56;
 const RIDGE_RADIUS   = 160;
-const RIDGE_BASE_H   = 58;
-const RIDGE_VARIANCE = 44;
+const RIDGE_BASE_H   = 14;
+const RIDGE_VARIANCE = 30;
 const RIDGE_PARALLAX = 0.1;  // fraction of world scroll
 
 const HILL_SEED     = 0x2A9C443;
 const HILL_SEGMENTS = 48;
 const HILL_RADIUS   = 110;
-const HILL_BASE_H   = 22;
-const HILL_VARIANCE = 15;
+const HILL_BASE_H   = 6;
+const HILL_VARIANCE = 10;
 const HILL_PARALLAX = 0.3;   // fraction of world scroll
 
 const SILHOUETTE_BOTTOM_Y = -40; // well below any terrain sample; hides the seam

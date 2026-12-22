@@ -1,4 +1,5 @@
 import { seededRng } from "../lib/draw.mjs";
+import { yieldSceneryTo3D } from "../three/active.mjs";
 
 function hashSeed(str) {
   let h = 0;
@@ -35,6 +36,10 @@ export default function register(k, engine) {
       k.add([k.rect(W, vh), k.pos(0, 0), k.color(0, 0, 0), k.opacity(op)]);
       k.add([k.rect(W, vh), k.pos(0, H - vh), k.color(0, 0, 0), k.opacity(op)]);
     }
+
+    // The night ground and vignette are backdrop; the headstone carries the
+    // inscription, so it stays as the card over the 3D graveside.
+    yieldSceneryTo3D(k, k.get().slice());
 
     // Tombstone
     const stoneW = 120;

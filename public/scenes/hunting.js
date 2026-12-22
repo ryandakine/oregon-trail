@@ -14,6 +14,7 @@ import {
 } from "../lib/draw.mjs";
 import { createJuice, MOTION_OK } from "../lib/juice.mjs";
 import { isDesktopPointer } from "../render-mode.mjs";
+import { yieldSceneryTo3D } from "../three/active.mjs";
 
 export default function register(k, engine) {
   k.scene("hunting", (data) => {
@@ -229,6 +230,10 @@ export default function register(k, engine) {
         }
       });
     }
+
+    // Sky, meadow, game and grass are backdrop (the animals carry no hit
+    // areas); the 3D meadow replaces them while it draws.
+    yieldSceneryTo3D(k, k.get().slice());
 
     // ── Gun sight / crosshair reticle ──
     // Subtle sight that tracks mouse pointer on desktop or gently breathes at center

@@ -45,6 +45,8 @@ import { makeFpsGate } from './fps-gate.mjs';
 // unchanged (Kaplay transparent → body background shows through).
 const WORLD_STATES = new Set(['TRAVEL', 'RIVER', 'LANDMARK', 'HUNTING', 'DEATH', 'ARRIVAL']);
 
+const REDUCED_MOTION = !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
 const WAGON_SPEED = 1.9; // world-units/sec — plodding ox pace, drives scroll + gaits
 
 // Pure, DETERMINISTIC weather from distance. The game derives weather bands from
@@ -173,7 +175,9 @@ export function initThree(engine) {
 
   const canvas = document.createElement('canvas');
   canvas.id = 'three-canvas';
-  canvas.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;z-index:0;display:none;';
+  // Behind the Kaplay canvas (index.html lifts that one to z-index 1) and deaf
+  // to the pointer, so every click and tap reaches the game's own controls.
+  canvas.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;z-index:0;display:none;pointer-events:none;';
   document.body.insertBefore(canvas, document.body.firstChild);
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
@@ -625,7 +629,19 @@ export function initThree(engine) {
 
   // M0: swallow context-loss so the 2D game stays alive; a webglcontextrestored
   // rebuild lands with the full dispose/lifecycle work later in M1.
-  canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); }, false);
+  // A lost context draws nothing, so step aside (the 2D scenery comes back via
+  // three/active.mjs) until the browser hands the context back.
+  let contextLost = false;
+  canvas.addEventListener('webglcontextlost', (e) => {
+    e.preventDefault();
+    contextLost = true;
+    canvas.style.display = 'none';
+    document.body.classList.remove('three-on');
+  }, false);
+  canvas.addEventListener('webglcontextrestored', () => {
+    contextLost = false;
+    if (visible && !killed) { canvas.style.display = 'block'; document.body.classList.add('three-on'); }
+  }, false);
 
   // ── Per-scene presets (§5a): camera framing + fog depth + time-of-day.
   // Sun/hemi/fog COLOR all derive from the sky palette at todT, so a preset is
@@ -700,10 +716,10 @@ export function initThree(engine) {
     if (name === 'death' && !death) enterDeath(); else if (name !== 'death' && death) exitDeath();
     if (name === 'arrival' && !arrival) enterArrival(); else if (name !== 'arrival' && arrival) exitArrival();
     todT = p.t;
+    framing = p;
+    framingName = PRESETS[name] ? name : 'travel';
     camera.fov = p.fov;
-    camera.position.set(...p.cam);
-    camera.lookAt(...p.look);
-    camera.updateProjectionMatrix();
+    camera.updateProjectionMatrix(); // pose() below seats the camera on the ground
     baseFogNear = p.fog[0];
     baseFogFar = p.fog[1];
     // The preset's lantern value is the scene's LIT intensity (the camp wants a
@@ -717,7 +733,11 @@ export function initThree(engine) {
 
   // ── Animation: everything is a pure function of scrollZ (+ todT) ──
   let scrollZ = 0;
-  let moving = true;
+  let framing = PRESETS.travel;
+  let framingName = 'travel';
+  const _look = new THREE.Vector3();
+  const _fwd = new THREE.Vector3();
+  let moving = !REDUCED_MOTION;
   let frozen = false;
   let visible = false;
   let baseFogNear = 50;
@@ -733,12 +753,38 @@ export function initThree(engine) {
   // frame is the exact pre-arc frame — the regression baseline.
   applyArc(0);
 
+  // The presets are framings relative to level ground at height 0, but the
+  // terrain rolls: at an arbitrary mile the subject can sit metres above or
+  // below that, which used to leave the lens inside a hillside. Lift the whole
+  // framing by the ground height under what it is looking at (the caravan for
+  // the river shot, whose look point is down in the carved channel), then keep
+  // the lens and the first stretch of its sight line clear of the ground.
+  function seatCamera(d) {
+    const p = framing;
+    const lift = framingName === 'river'
+      ? caravan.position.y
+      : terrain.heightAt(p.look[0], d + p.look[2]);
+    camera.position.set(p.cam[0], p.cam[1] + lift, p.cam[2]);
+    _look.set(p.look[0], p.look[1] + lift, p.look[2]);
+    _fwd.subVectors(_look, camera.position).normalize();
+    let raise = 0;
+    for (const [dist, clearance] of [[0, 1.0], [3, 0.7], [6, 0.5]]) {
+      const x = camera.position.x + _fwd.x * dist;
+      const y = camera.position.y + _fwd.y * dist;
+      const z = camera.position.z + _fwd.z * dist;
+      raise = Math.max(raise, terrain.heightAt(x, d + z) + clearance - y);
+    }
+    camera.position.y += raise;
+    camera.lookAt(_look);
+  }
+
   function pose(d) {
     terrain.update(0, d);
     grass.update(d);
     // The caravan tracks the trail's sway/height at its own absolute position.
     const tx = terrain.trailXAt(d);
     caravan.position.set(tx, terrain.heightAt(tx, d), 0);
+    seatCamera(d);
     wagon.setPhase(d);
     team.setPhase(d);
     walkers[0].setPhase(d + 0.2);
@@ -937,9 +983,26 @@ export function initThree(engine) {
     terrain, sky, wagon, team, walkers, vfx,
     preset, renderOnce,
     get lantern() { return wagon.lantern; },
-    show() { visible = true; canvas.style.display = 'block'; resize(); },
-    hide() { visible = false; canvas.style.display = 'none'; frozen = false; },
-    setMoving(m) { moving = !!m; audio.setMoving(moving); },
+    // Once downgraded the renderer is dead for this page load: a later world
+    // state must not put a frozen canvas back in front of the player.
+    show() {
+      if (killed) return;
+      visible = true;
+      if (!contextLost) { canvas.style.display = 'block'; document.body.classList.add('three-on'); }
+      resize();
+    },
+    hide() { visible = false; canvas.style.display = 'none'; document.body.classList.remove('three-on'); frozen = false; },
+    // True only while the world is really being drawn. The 2D scenes read this
+    // (three/active.mjs) to decide whether to draw their own scenery.
+    get active() { return visible && !killed && !contextLost; },
+    // Distance the world has scrolled; stands still while paused or halted.
+    get scrollZ() { return scrollZ; },
+    // Give up on 3D for this page load (the frame-rate gate calls the same
+    // function). The 2D game carries on underneath.
+    downgrade() { downgrade(); },
+    // Reduced motion wins: the caravan never walks for a player who asked for
+    // stillness, whatever the scene requests.
+    setMoving(m) { moving = !!m && !REDUCED_MOTION; audio.setMoving(moving); },
     setWeather,
     setGrade,
     get grade() { return gradeTier; },

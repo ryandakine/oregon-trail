@@ -3,6 +3,7 @@ import { PALETTE, mixColor, segmentColor } from "../lib/draw.mjs";
 import { segmentForMiles, segmentBlend } from "../lib/segments.mjs";
 import { createJuice, MOTION_OK } from "../lib/juice.mjs";
 import { isAssetReady } from "../lib/assets.mjs";
+import { yieldSceneryTo3D } from "../three/active.mjs";
 
 export default function register(k, engine) {
   k.scene("river", (data) => {
@@ -234,6 +235,9 @@ export default function register(k, engine) {
     for (const tx of lowTuftX) {
       draw.drawGrassTuft(k, tx, 416);
     }
+
+    // Everything above is backdrop; the 3D river replaces it while it draws.
+    yieldSceneryTo3D(k, k.get().slice());
 
     // Splash burst on commitment
     function spawnSplash(x, y) {

@@ -51,7 +51,7 @@ export type Harness = {
   stop: () => Promise<void>;
 };
 
-export async function startHarness(): Promise<Harness> {
+export async function startHarness(opts: { args?: string[] } = {}): Promise<Harness> {
   // 1. Server — inline like the working debug test. No fancy wrappers.
   const server: Server = createServer((req, res) => {
     handler(req, res, { public: PUBLIC_DIR } as never);
@@ -61,7 +61,7 @@ export async function startHarness(): Promise<Harness> {
   const url = `http://127.0.0.1:${port}`;
 
   // 2. Browser — fresh per harness. No caching (caused hangs in vitest).
-  const browser: Browser = await chromium.launch({ headless: true });
+  const browser: Browser = await chromium.launch({ headless: true, args: opts.args });
   const page = await browser.newPage();
 
   // 3. Error capture via Node-side listeners (page.on). Page-side
