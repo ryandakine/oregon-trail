@@ -108,7 +108,8 @@ for (let i = 0; i < TICKS; i++) {
       if (!(await waitLeave('RIVER', 5000))) { problems.push('RIVER: clicking Ford then Continue did not leave the river'); break; }
     }
   } else if (s === 'LANDMARK') {
-    const p = await at(567, 407); // (4) Continue
+    // Continue is the last button; forts have five across, natural landmarks three.
+    const p = await at((await ev(() => window.engine.currentLandmark?.type)) === 'natural' ? 480 : 567, 407);
     if (p.top.includes('three-canvas')) problems.push('LANDMARK: 3D canvas is on top of the Continue button');
     await page.mouse.click(p.x, p.y);
     if (!(await waitLeave('LANDMARK', 6000))) {
@@ -144,4 +145,9 @@ const errs = await ev(() => (window.__ERRORS || []).map((e) => e.msg));
 const summary = { url: URL_, miles: await miles(), states: seen, problems, pageErrors, gameErrors: errs, shots: OUT };
 console.log(JSON.stringify(summary));
 await browser.close();
+// A run that never reached the trail, or never crossed a river, proved nothing.
+if (!seen.TRAVEL) problems.push('the game never reached the trail (setup or story service failed)');
+if (!seen.RIVER) problems.push('no river crossing was reached');
+if (errs.length) problems.push(`game errors: ${errs.join('; ')}`);
+if (problems.length) console.log(JSON.stringify({ FAILED: problems }));
 process.exit(problems.length || pageErrors.length ? 1 : 0);

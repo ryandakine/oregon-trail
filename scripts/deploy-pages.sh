@@ -120,6 +120,7 @@ if [ "$PREVIEW_ONLY" = 1 ]; then
   echo ""
   echo "=== PREVIEW ONLY — production was not touched ==="
   echo "Preview URL: $PREVIEW_URL"
+  echo "Open in 3D:  $PREVIEW_URL/?gfx=high"
   exit 0
 fi
 

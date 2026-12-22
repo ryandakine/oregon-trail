@@ -1136,6 +1136,10 @@ export function initThree(engine) {
       api.show();
     };
     engine.on('stateChange', ({ to, data }) => applyState(to, data));
+    // The bundle loads after boot, so a resumed game can already be standing
+    // at a river or fort: pick up the current screen instead of waiting for
+    // the next transition.
+    if (WORLD_STATES.has(engine.state)) applyState(engine.state);
     // stateChange is NOT enough for the mood arc. engine.transition() only fires
     // when a day's advance produced a trigger; the routine case (`default:` in
     // the advance handler) just schedules the next advance, so a party can cover
