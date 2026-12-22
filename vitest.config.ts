@@ -22,9 +22,10 @@ export default defineConfig({
           hookTimeout: 30000,
           // Each file starts its own server (free port) and its own chromium,
           // so files are independent. Three at a time keeps the suite inside
-          // the commit gate's time limit without starving the 3D tests.
+          // the commit gate's time limit. CI draws 3D on the CPU of a small
+          // machine, where a second browser starves the tests that time a fade.
           pool: "forks",
-          poolOptions: { forks: { minForks: 1, maxForks: 3 } },
+          poolOptions: { forks: { minForks: 1, maxForks: process.env.CI ? 1 : 3 } },
         },
       },
     ],
