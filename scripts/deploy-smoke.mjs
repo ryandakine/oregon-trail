@@ -280,6 +280,51 @@ for (const [scene, data] of tapScenes) {
   }
 }
 
+// ── 7b. 3D is playable: controls sit above the world and take the click ──
+// The 3D canvas once sat on top of the game canvas and swallowed the pointer:
+// a player in 3D reached the first river and could not cross. Stand at a river
+// in 3D, check the game canvas is the element under the pointer, and prove a
+// real mouse click on Ford reaches the game. The crossing call is stubbed so
+// the smoke never talks to the story service.
+{
+  const ready = await page.evaluate(() => window.__three?.ready === true);
+  if (ready) {
+    const river = { id: "rc_smoke", name: "Smoke Creek", width_ft: 120, depth_ft_summer: 2, ford_difficulty: 2, ferry_available: false };
+    await page.evaluate((r) => {
+      window.__smokeRiver = [];
+      window.__smokeResolve = window.engine.resolveRiver;
+      window.engine.resolveRiver = (c) => { window.__smokeRiver.push(c); };
+      window.engine.emit("stateChange", { from: "TRAVEL", to: "RIVER", data: r });
+      window.k.go("river", r);
+    }, river);
+    await page.waitForTimeout(700);
+    const spot = await page.evaluate(() => {
+      const game = document.querySelector("canvas:not(#three-canvas)");
+      const r = game.getBoundingClientRect();
+      const x = r.left + (130 / 640) * r.width; // centre of the Ford button
+      const y = r.top + (436 / 480) * r.height;
+      const top = document.elementFromPoint(x, y);
+      return { x, y, top: top ? top.tagName + "#" + top.id : "none", active: window.__three.active === true,
+        pointer: getComputedStyle(document.getElementById("three-canvas")).pointerEvents };
+    });
+    await page.mouse.click(spot.x, spot.y);
+    await page.waitForTimeout(300);
+    const chosen = await page.evaluate(() => {
+      const c = window.__smokeRiver;
+      window.engine.resolveRiver = window.__smokeResolve;
+      window.engine.emit("stateChange", { from: "RIVER", to: "EVENT", data: {} });
+      return c;
+    });
+    const playErrors = [];
+    if (!spot.active) playErrors.push("3D world was not drawing at the river (window.__three.active is false)");
+    if (spot.top.includes("three-canvas")) playErrors.push("the 3D canvas is on top of the river buttons");
+    if (spot.pointer !== "none") playErrors.push(`the 3D canvas takes pointer events (${spot.pointer})`);
+    if (chosen.join() !== "ford") playErrors.push(`clicking Ford did not reach the game (got: ${JSON.stringify(chosen)})`);
+    if (playErrors.length) findings.push({ scene: "3d-layer (river playable)", pageErrors: playErrors, kaplayErrors: [] });
+    else assertClean("3d-layer (river playable)");
+  }
+}
+
 // ── 8. Painted travel scene (the default 2D look) ────────
 // Everything above runs with ?gfx, which turns the painted scenery off. This
 // is what a normal player gets: no ?gfx, so the travel scene must load the
