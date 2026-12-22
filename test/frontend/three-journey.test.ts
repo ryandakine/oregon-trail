@@ -83,11 +83,15 @@ describe("3D journey", () => {
       await page.keyboard.press("r");
       await on("RIVER");
       await click(130, 436); // Ford
+      // The wagon rolls on by itself after a beat, which on a slow machine can be
+      // sooner than the click on Hunt. Hold it until the hunt is open.
+      await page.evaluate(() => { (window.engine as unknown as { queueAdvance(): void }).queueAdvance = () => {}; });
       await clickLabel("Continue");
 
       await on("TRAVEL");
       await click(54, 417); // Hunt
       await on("HUNTING");
+      await page.evaluate(() => { delete (window.engine as unknown as { queueAdvance?: unknown }).queueAdvance; }); // back to the real one
       await click(104, 167); // Quick (5)
       await page.waitForFunction(() => (window.k as unknown as { get(t: string): Array<{ text?: string }> }).get("*").some((o) => o.text === "A deer."), null, { timeout: 10000 });
       await click(320, 400); // tap to continue
