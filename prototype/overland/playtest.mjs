@@ -35,7 +35,7 @@ async function live(mode) {
     }
     return route.continue();
   });
-  await page.goto(host + '/?test=1' + (mode === 'original' ? '' : '&illustrated=1'));
+  await page.goto(host + '/?test=1' + (mode === 'original' ? '&illustrated=0' : ''));
   await page.waitForFunction(() => !!window.k && !!window.engine);
   await page.waitForTimeout(550);
   // Replay a fixed set of display snapshots. No start, save, or API calls.

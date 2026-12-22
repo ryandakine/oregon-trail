@@ -3,13 +3,16 @@
 import { journey, loadArt, makeRenderer } from './overland.mjs';
 
 let art;
-export async function createScenery() {
+// cancelled() lets a scene that was left while the art was still loading
+// skip building a canvas nobody will mount.
+export async function createScenery(cancelled) {
   if (!art)
     art = loadArt((id) => new URL('../assets/overland/' + id + '.webp', import.meta.url).href).catch((err) => {
       art = null;
       throw err;
     });
   const images = await art;
+  if (cancelled?.()) return null;
   const canvas = document.createElement('canvas');
   canvas.id = 'painted-trail';
   canvas.setAttribute('aria-hidden', 'true');

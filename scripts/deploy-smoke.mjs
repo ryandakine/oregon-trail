@@ -280,6 +280,49 @@ for (const [scene, data] of tapScenes) {
   }
 }
 
+// ── 8. Painted travel scene (the default 2D look) ────────
+// Everything above runs with ?gfx, which turns the painted scenery off. This
+// is what a normal player gets: no ?gfx, so the travel scene must load the
+// overland art and paint it. A deploy that drops the art must not ship.
+{
+  const painted = await ctx.newPage();
+  const paintedErrors = [];
+  painted.on("pageerror", (e) => paintedErrors.push(String(e)));
+  try {
+    await painted.goto(URL + `/?smoke=${Date.now()}`, { waitUntil: "domcontentloaded" });
+    await painted.waitForFunction(() => !!window.k && !!window.engine, { timeout: 15000 });
+    await painted.waitForTimeout(600);
+    await painted.evaluate(() => {
+      window.engine.queueAdvance = () => {};
+      window.engine.signedState = {
+        state: {
+          party: { members: [{ name: "Mae", health: 100, alive: true }] },
+          supplies: { food: 340, oxen: 6, money: 7000 },
+          settings: { pace: "steady", rations: "filling", tone_tier: "low" },
+          position: { miles_traveled: 130, date: "1848-05-18" },
+          simulation: {},
+          deaths: [],
+        },
+      };
+      window.engine.transition("TRAVEL");
+    });
+    await painted.locator("#painted-trail").waitFor({ state: "attached", timeout: 20000 });
+    await painted.waitForTimeout(400);
+    const hasPicture = await painted.evaluate(() => {
+      const c = document.querySelector("#painted-trail");
+      const data = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+      let lit = 0;
+      for (let i = 0; i < data.length; i += 400) if (data[i] || data[i + 1] || data[i + 2]) lit++;
+      return lit > 50;
+    });
+    if (!hasPicture) paintedErrors.push("painted canvas mounted but is blank");
+  } catch (e) {
+    paintedErrors.push("painted travel scene did not mount: " + String(e).slice(0, 200));
+  }
+  if (paintedErrors.length) findings.push({ scene: "travel (painted default)", pageErrors: paintedErrors, kaplayErrors: [] });
+  await painted.close();
+}
+
 await browser.close();
 
 // ── Report ──────────────────────────────────────────────

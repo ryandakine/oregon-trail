@@ -427,8 +427,8 @@ export default function register(k, engine) {
         console.warn("Using standard travel scenery", error);
       };
       const tick = () => painting.draw(engine, k.dt(), paused, !isMotionOk());
-      import("../lib/overland-scene.mjs").then(m => m.createScenery()).then(layer => {
-        if (departed) return;
+      import("../lib/overland-scene.mjs").then(m => m.createScenery(() => departed)).then(layer => {
+        if (departed || !layer) return;
         painting = layer;
         tick();
         painting.mount();
