@@ -309,7 +309,7 @@ def main():
     for name, x, y, r, n in (("wheel_rl", 1.25, 1.02, 0.72, 14), ("wheel_rr", 1.25, -1.02, 0.72, 14),
                              ("wheel_fl", -1.25, 1.02, 0.55, 12), ("wheel_fr", -1.25, -1.02, 0.55, 12)):
         part = wheel(name, r, n)
-        if y < 0:  # mirror so the dish and linch cap face outboard on both sides
+        if y > 0:  # built facing -Y; mirror the +Y pair so every hub cap faces outboard
             part.verts = [Vector((v.x, -v.y, v.z)) for v in part.verts]
             part.faces = [f[::-1] for f in part.faces]
             part.uvs = [u[::-1] for u in part.uvs]
@@ -319,6 +319,7 @@ def main():
     tris = sum(len(p.vertices) - 2 for o in bpy.data.objects for p in o.data.polygons)
     bpy.ops.export_scene.gltf(filepath=OUT, export_format="GLB", export_yup=True, export_apply=True,
                               export_animations=False, export_materials="EXPORT")
+    assert tris <= 15000, f"wagon is {tris} triangles; the budget is 15000"
     print(f"WAGON_OK tris={tris} out={OUT}")
 
 

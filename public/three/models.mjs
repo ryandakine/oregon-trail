@@ -287,7 +287,7 @@ export function createWagon({ textures, outline = true } = {}) {
     bonnet.position.y = 1.95 + Math.sin(phase * 1.3) * 0.012;
   }
 
-  // Swap an authored model in for the primitives. Contract (art/blender/):
+  // Swap an authored model in for the primitives. Contract (scripts/blender/wagon.py):
   // same layout as above (long axis X, tongue toward -X, ground at y=0), four
   // nodes named wheel_* with their origin on the hub and their axle along
   // local Z, and one node named `body` holding everything that rocks. Motion
@@ -303,9 +303,13 @@ export function createWagon({ textures, outline = true } = {}) {
     const box = new THREE.Box3();
     const size = new THREE.Vector3();
     const next = found.map((node) => ({ node, r: box.setFromObject(node).getSize(size).y / 2 }));
-    root.traverse((o) => {
-      if (!o.isMesh) return;
-      const src = o.material;
+    if (next.some((w) => !(w.r > 0))) throw new Error('wagon model has a wheel with no size');
+    // Collect first: outlined() adds a hull child, and traversing while adding
+    // would walk into that hull and overwrite its ink material.
+    const meshes = [];
+    root.traverse((o) => { if (o.isMesh) meshes.push(o); });
+    for (const o of meshes) {
+      const src = Array.isArray(o.material) ? o.material[0] : o.material;
       const name = src.name || '';
       if (name.startsWith('canvas')) o.material = clothMat;
       else if (name.startsWith('plank') && o.geometry.attributes.uv) o.material = woodMat;
@@ -315,7 +319,7 @@ export function createWagon({ textures, outline = true } = {}) {
       // Ink the plank masses only; the cloth is double-sided, and a hull
       // around an open shell shows through from the inside.
       if (outline && name.startsWith('plank')) outlined(o);
-    });
+    }
     for (const child of group.children) if (child !== lantern) child.visible = false;
     group.add(root);
     wheels.length = 0;

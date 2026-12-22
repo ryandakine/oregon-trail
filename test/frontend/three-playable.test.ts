@@ -140,8 +140,9 @@ describe("3D mode is playable", () => {
   it("story pop-ups and the loading notice still sit above both canvases", async () => {
     const z = await h.page.evaluate(() => {
       const zi = (sel: string) => Number(getComputedStyle(document.querySelector(sel)!).zIndex) || 0;
-      return { game: zi("canvas:not(#three-canvas)"), three: zi("#three-canvas"), overlay: zi("#html-overlay") };
+      return { game: zi("canvas:not(#three-canvas)"), three: zi("#three-canvas"), overlay: zi("#html-overlay"), loading: zi("#ai-loading") };
     });
+    expect(z.loading).toBeGreaterThan(z.game);
     expect(z.game).toBeGreaterThan(z.three);
     expect(z.overlay).toBeGreaterThan(z.game);
   });
@@ -177,6 +178,7 @@ describe("3D mode is playable", () => {
     }));
     expect(after.active).toBe(false);
     expect(after.display).toBe("none");
+    expect(await h.page.evaluate(() => document.body.classList.contains("three-on"))).toBe(false);
     expect(after.hidden).toBeLessThan(before); // 2D riverbank is back
 
     await enter("landmark", "LANDMARK", landmarkFx.fort);

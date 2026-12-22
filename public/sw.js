@@ -6,6 +6,7 @@ const STATIC_ASSETS = [
   '/main.js',
   '/render-mode.mjs',
   '/lib/assets.mjs',
+  '/three/active.mjs', // tiny, no three.js: every world scene imports it, 2D included
   '/vendor/kaplay.mjs',
   '/html2canvas.min.js',
   '/manifest.json',

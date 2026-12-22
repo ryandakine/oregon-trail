@@ -40,7 +40,6 @@ import { createTombstone } from './markers.mjs';
 import { createTrailAudio } from '../lib/audio.mjs';
 import { setRenderMode } from '../render-mode.mjs';
 import { makeFpsGate } from './fps-gate.mjs';
-import { loadModel } from './hero-models.mjs';
 
 // Scenes that own the 3D world. Menu/UI scenes hide the canvas so they look
 // unchanged (Kaplay transparent → body background shows through).
@@ -332,7 +331,7 @@ export function initThree(engine) {
     terrain.setRiver(null);
     grass.invalidate();
     river = null;
-    moving = true;
+    moving = !REDUCED_MOTION;
   }
 
   // ── Night camp (M4): campfire + dressing + the party gathered around it.
@@ -367,7 +366,7 @@ export function initThree(engine) {
       w.group.rotation.y = camp.saved[i].rotY;
     });
     camp = null;
-    moving = true;
+    moving = !REDUCED_MOTION;
   }
 
   // ── Landmark (M5): fort / Chimney Rock / settlement / etc. The wagon halts
@@ -396,7 +395,7 @@ export function initThree(engine) {
     if (landmark.padded) terrain.setFlatPad(null);
     grass.invalidate();
     landmark = null;
-    moving = true;
+    moving = !REDUCED_MOTION;
   }
 
   // ── Hunting (M7): grazing game scattered across the meadow ahead. ──
@@ -428,7 +427,7 @@ export function initThree(engine) {
     if (!hunting) return;
     for (const { a } of hunting.animals) { scene.remove(a.group); a.dispose(); }
     hunting = null;
-    moving = true;
+    moving = !REDUCED_MOTION;
   }
 
   // ── Death (M7): a trailside grave beside the halted wagon, somber mood. ──
@@ -455,7 +454,7 @@ export function initThree(engine) {
     terrain.setFlatPad(null);
     grass.invalidate();
     death = null;
-    moving = true;
+    moving = !REDUCED_MOTION;
   }
 
   // ── Arrival (M7): Oregon City vista — the destination landmark. ──
@@ -479,7 +478,7 @@ export function initThree(engine) {
     terrain.setFlatPad(null);
     grass.invalidate();
     arrival = null;
-    moving = true;
+    moving = !REDUCED_MOTION;
   }
 
   const sky = createSky({ cloudTexture: textures.cloudTexture(), lowDetail: !HIGH });
@@ -537,8 +536,11 @@ export function initThree(engine) {
   // Authored wagon model: an optional upgrade over the primitives above. Any
   // failure (missing, corrupt, blocked, off-contract) is not an error for the
   // player — the procedural wagon is already on screen and simply stays.
-  loadModel('/assets/models/wagon.glb')
-    .then((root) => wagon.adoptModel(root))
+  // Imported lazily so a loader that fails to fetch costs the model, not the
+  // whole 3D layer.
+  import('./hero-models.mjs')
+    .then((m) => m.loadModel('/assets/models/wagon.glb'))
+    .then((root) => { if (!killed) wagon.adoptModel(root); })
     .catch((err) => console.info('3D wagon model not used; keeping the built-in wagon:', err?.message || err));
 
   // Yoked pair + pole reaching back toward the wagon tongue.
@@ -775,7 +777,9 @@ export function initThree(engine) {
     _look.set(p.look[0], p.look[1] + lift, p.look[2]);
     _fwd.subVectors(_look, camera.position).normalize();
     let raise = 0;
-    for (const [dist, clearance] of [[0, 1.0], [3, 0.7], [6, 0.5]]) {
+    const reach = camera.position.distanceTo(_look); // never probe past the subject
+    for (const [far, clearance] of [[0, 1.0], [3, 0.7], [6, 0.5]]) {
+      const dist = Math.min(far, reach);
       const x = camera.position.x + _fwd.x * dist;
       const y = camera.position.y + _fwd.y * dist;
       const z = camera.position.z + _fwd.z * dist;
@@ -1011,7 +1015,7 @@ export function initThree(engine) {
     downgrade() { downgrade(); },
     // Reduced motion wins: the caravan never walks for a player who asked for
     // stillness, whatever the scene requests.
-    setMoving(m) { moving = !!m && !REDUCED_MOTION; audio.setMoving(moving); },
+    setMoving(m) { if (killed) return; moving = !!m && !REDUCED_MOTION; audio.setMoving(moving); },
     setWeather,
     setGrade,
     get grade() { return gradeTier; },
