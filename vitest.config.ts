@@ -5,6 +5,9 @@ import { defineConfig } from "vitest/config";
 // --project worker or --project frontend.
 export default defineConfig({
   test: {
+    // Files at once. Vitest reads this limit here only; inside a project it is
+    // ignored.
+    poolOptions: { forks: { minForks: 1, maxForks: 3 } },
     projects: [
       {
         test: {
@@ -21,11 +24,11 @@ export default defineConfig({
           testTimeout: 30000,
           hookTimeout: 30000,
           // Each file starts its own server (free port) and its own chromium,
-          // so files are independent. Three at a time keeps the suite inside
-          // the commit gate's time limit. CI draws 3D on the CPU of a small
-          // machine, where a second browser starves the tests that time a fade.
+          // so files are independent and can overlap. Not on CI: it draws 3D on
+          // the CPU of a small machine, where a second browser starves the tests
+          // that time a fade.
           pool: "forks",
-          poolOptions: { forks: { minForks: 1, maxForks: process.env.CI ? 1 : 3 } },
+          poolOptions: { forks: { singleFork: Boolean(process.env.CI) } },
         },
       },
     ],
