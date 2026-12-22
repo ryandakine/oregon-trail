@@ -599,7 +599,10 @@ function buildSilhouetteRing({ seed, segments, radius, baseHeight, variance, bot
   // the dome — draws the inward-facing surface regardless of winding.
   const mat = new THREE.MeshBasicMaterial({
     color: baseColor,
-    fog: true,
+    // Unfogged: at this distance scene fog would flatten both rings to the
+    // fog colour, a pale wall brighter than the sky behind it. The horizon
+    // wash in update() does the aerial perspective instead.
+    fog: false,
     side: THREE.BackSide,
   });
   const mesh = new THREE.Mesh(geo, mat);
@@ -894,13 +897,13 @@ export function createSky({ cloudTexture, lowDetail = false } = {}) {
     // slope as blue-green, before the horizon wash goes on top.
     _tmpBandColor.copy(_ridgeColor);
     if (_segStrength > 0) _tmpBandColor.lerp(_segFar, SEG_RIDGE * _segStrength);
-    _tmpBandColor.lerp(pal.horizon, 0.18);
+    _tmpBandColor.lerp(pal.horizon, 0.5);
     ridge.mat.color.copy(_tmpBandColor);
     ridge.mesh.rotation.y = (scrollZ * RIDGE_PARALLAX) / RIDGE_RADIUS;
 
     _tmpBandColor.copy(_hillColor);
     if (_segStrength > 0) _tmpBandColor.lerp(_segFar, SEG_HILL * _segStrength);
-    _tmpBandColor.lerp(pal.horizon, 0.10);
+    _tmpBandColor.lerp(pal.horizon, 0.35);
     hill.mat.color.copy(_tmpBandColor);
     hill.mesh.rotation.y = (scrollZ * HILL_PARALLAX) / HILL_RADIUS;
   }

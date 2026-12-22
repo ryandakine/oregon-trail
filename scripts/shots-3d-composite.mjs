@@ -25,10 +25,18 @@ await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const url = `http://127.0.0.1:${server.address().port}`;
 
 const browser = await chromium.launch({ args: ['--enable-gpu', '--use-angle=gl', '--ignore-gpu-blocklist'] });
-const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+// Service workers are blocked so page.route() sees every request (a worker
+// that has claimed the page fetches on its own, out of reach of the routes).
+const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 }, serviceWorkers: 'block' })).newPage();
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
+const notes = [];
+page.on('console', (m) => { if (/3D |model|glb/i.test(m.text())) notes.push(m.text()); });
 await page.route('**/api/**', (r) => r.abort());
+// --wagon=<file.glb>: serve that file in place of the shipped wagon model, to
+// compare candidates without touching the game.
+const WAGON = (args.find((x) => x.startsWith('--wagon=')) || '').slice(8);
+if (WAGON) await page.route('**/assets/models/wagon.glb', (r) => r.fulfill({ path: path.resolve(WAGON), contentType: 'model/gltf-binary' }));
 
 await page.goto(`${url}/?gfx=${GFX}`, { waitUntil: 'domcontentloaded' });
 await page.waitForFunction(() => !!window.k && !!window.engine, null, { timeout: 20000 });
@@ -103,6 +111,6 @@ for (const [scene, state, data] of SHOTS) {
   await page.screenshot({ path: path.join(OUT, `${scene}-${GFX}.png`) });
   console.log(JSON.stringify({ scene, ...info }));
 }
-console.log(JSON.stringify({ errors }));
+console.log(JSON.stringify({ errors, notes, wagonModel: await page.evaluate(() => window.__three?.wagonModel) }));
 await browser.close();
 server.close();

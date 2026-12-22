@@ -40,6 +40,7 @@ import { createTombstone } from './markers.mjs';
 import { createTrailAudio } from '../lib/audio.mjs';
 import { setRenderMode } from '../render-mode.mjs';
 import { makeFpsGate } from './fps-gate.mjs';
+import { loadModel } from './hero-models.mjs';
 
 // Scenes that own the 3D world. Menu/UI scenes hide the canvas so they look
 // unchanged (Kaplay transparent → body background shows through).
@@ -533,6 +534,12 @@ export function initThree(engine) {
   const wagon = createWagon({ textures, outline: HIGH });
   wagon.group.rotation.y = -Math.PI / 2; // model forward (-X, tongue) → world -Z
   caravan.add(wagon.group);
+  // Authored wagon model: an optional upgrade over the primitives above. Any
+  // failure (missing, corrupt, blocked, off-contract) is not an error for the
+  // player — the procedural wagon is already on screen and simply stays.
+  loadModel('/assets/models/wagon.glb')
+    .then((root) => wagon.adoptModel(root))
+    .catch((err) => console.info('3D wagon model not used; keeping the built-in wagon:', err?.message || err));
 
   // Yoked pair + pole reaching back toward the wagon tongue.
   const team = createOxTeam({ outline: HIGH });
@@ -997,6 +1004,8 @@ export function initThree(engine) {
     get active() { return visible && !killed && !contextLost; },
     // Distance the world has scrolled; stands still while paused or halted.
     get scrollZ() { return scrollZ; },
+    // 'glb' once the authored wagon has swapped in, else 'procedural'.
+    get wagonModel() { return wagon.model; },
     // Give up on 3D for this page load (the frame-rate gate calls the same
     // function). The 2D game carries on underneath.
     downgrade() { downgrade(); },

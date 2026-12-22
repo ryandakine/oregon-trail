@@ -188,3 +188,56 @@ describe("3D mode is playable", () => {
     expect(later.display).toBe("none");
   });
 });
+
+// The authored wagon is an upgrade, never a dependency: with the file there it
+// swaps in; with the file blocked the built-in wagon stays and 3D carries on
+// without a single error.
+describe("3D hero wagon model", () => {
+  const args = { blockServiceWorkers: true, ...(process.env.OT_GPU ? { args: ["--enable-gpu", "--use-angle=gl", "--ignore-gpu-blocklist"] } : {}) };
+  const errorsOf = (h: Harness) => h.page.evaluate(() => ((window as unknown as { __ERRORS?: unknown[] }).__ERRORS || []).map(String));
+
+  async function boot(h: Harness) {
+    await h.page.goto(`${h.url}/?gfx=high`, { waitUntil: "domcontentloaded" });
+    await h.page.waitForFunction(() => !!window.k && !!window.engine, { timeout: 15000 });
+    await h.page.waitForFunction(() => (window as unknown as { __three?: { ready: boolean } }).__three?.ready === true, { timeout: 30000 });
+    await h.seedEngine({ profession: "farmer", tone: "low" });
+    await h.page.evaluate(() => {
+      window.engine.emit("stateChange", { from: "TRAVEL", to: "TRAVEL", data: {} });
+      (window.k as unknown as { go(n: string): void }).go("travel");
+    });
+  }
+
+  it("swaps in when the file loads, and its wheels turn with distance", async () => {
+    const h = await startHarness(args);
+    try {
+      await boot(h);
+      await h.page.waitForFunction(() => (window as unknown as { __three: { wagonModel: string } }).__three.wagonModel === "glb", { timeout: 20000 });
+      const turn = () => h.page.evaluate(() => {
+        const t = (window as unknown as { __three: { wagon: { group: { getObjectByName(n: string): { rotation: { z: number } } } } } }).__three;
+        return t.wagon.group.getObjectByName("wheel_rl").rotation.z;
+      });
+      const a = await turn();
+      await h.page.waitForTimeout(500);
+      expect(await turn()).not.toBe(a);
+      expect(await errorsOf(h)).toEqual([]);
+      expect((await h.readStats()).pageErrors).toEqual([]);
+    } finally { await h.stop(); }
+  }, 90000);
+
+  it("keeps the built-in wagon, with no errors, when the file is blocked", async () => {
+    const h = await startHarness(args);
+    try {
+      await h.page.route("**/assets/models/**", (r) => r.abort());
+      await boot(h);
+      await h.page.waitForTimeout(1500);
+      const s = await h.page.evaluate(() => {
+        const t = (window as unknown as { __three: { wagonModel: string; active: boolean } }).__three;
+        return { model: t.wagonModel, active: t.active };
+      });
+      expect(s.model).toBe("procedural");
+      expect(s.active).toBe(true);
+      expect(await errorsOf(h)).toEqual([]);
+      expect((await h.readStats()).pageErrors).toEqual([]);
+    } finally { await h.stop(); }
+  }, 90000);
+});

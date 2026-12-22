@@ -51,7 +51,7 @@ export type Harness = {
   stop: () => Promise<void>;
 };
 
-export async function startHarness(opts: { args?: string[] } = {}): Promise<Harness> {
+export async function startHarness(opts: { args?: string[]; blockServiceWorkers?: boolean } = {}): Promise<Harness> {
   // 1. Server — inline like the working debug test. No fancy wrappers.
   const server: Server = createServer((req, res) => {
     handler(req, res, { public: PUBLIC_DIR } as never);
@@ -62,7 +62,12 @@ export async function startHarness(opts: { args?: string[] } = {}): Promise<Harn
 
   // 2. Browser — fresh per harness. No caching (caused hangs in vitest).
   const browser: Browser = await chromium.launch({ headless: true, args: opts.args });
-  const page = await browser.newPage();
+  // blockServiceWorkers: once the game's service worker claims the page it
+  // fetches on its own, out of reach of page.route(), so a test that blocks or
+  // swaps a request has to keep the worker out to be deterministic.
+  const page = opts.blockServiceWorkers
+    ? await (await browser.newContext({ serviceWorkers: "block" })).newPage()
+    : await browser.newPage();
 
   // 3. Error capture via Node-side listeners (page.on). Page-side
   //    window.onerror doesn't catch kaplay's styled-text throws because
