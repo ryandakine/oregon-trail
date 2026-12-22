@@ -62,7 +62,7 @@ fi
 # carries a deploy-time suffix and re-runs stay idempotent (the regex always
 # matches the placeholder, never a previously-stamped value).
 SW_FILE="public/sw.js"
-SW_PLACEHOLDER="oregon-trail-kaplay-v5-three"
+SW_PLACEHOLDER="oregon-trail-kaplay-v8-hyperfall-polish"
 GIT_SHA="$(git rev-parse --short HEAD 2>/dev/null || true)"
 
 restore_sw() {

@@ -1,3 +1,4 @@
+import { getRenderMode } from "../render-mode.mjs";
 import * as draw from "../lib/draw.mjs";
 import { segmentBlend, segmentForMiles } from "../lib/segments.mjs";
 import { addTopHud, addBottomHud, addActionPill, updateHud, attachResizeRebuild, attachStatCorruption, attachZenFade } from "../lib/hud.mjs";
@@ -26,8 +27,14 @@ const DRESSING = {
 export default function register(k, engine) {
   k.scene("travel", () => {
     let paused = false;
+    const params = new URLSearchParams(window.location.search);
+    // Painted scenery is the default. ?illustrated=0 keeps the drawn scenery.
+    const illustrated = params.get("illustrated") !== "0" && !params.has("gfx") && getRenderMode() !== "3d";
+    let painting = null, departed = false;
+
     const listeners = [];
     const loops = [];
+    const weatherParticles = new Set();
     let detachResize = null;
     let detachCorruption = null;
     let detachZenFade = null;
@@ -59,8 +66,11 @@ export default function register(k, engine) {
     function engineOn(event, fn) { engine.on(event, fn); listeners.push({ event, fn }); }
 
     k.onSceneLeave(() => {
+      departed = true;
+      painting?.dispose();
       for (const { event, fn } of listeners) engine.off(event, fn);
       for (const l of loops) l?.cancel?.();
+      weatherParticles.clear();
       k.destroyAll("vfx-ambient");
       detachResize?.();
       detachCorruption?.();
@@ -196,6 +206,8 @@ export default function register(k, engine) {
       draw.drawPioneer(k, WAGON_X - 85, WAGON_Y + 26, { hat: "bonnet", body: draw.PALETTE.dressBlue, legs: draw.PALETTE.dressBlue, animate: MOTION_OK, phase: 2.8 }),
     ];
 
+    // Snapshot only the original scenic objects, before adding interactive UI.
+    const scenery = illustrated ? k.get().slice() : [];
     // ── HUDs ──
     const hudState = { top: addTopHud(k, engine), bottom: addBottomHud(k, engine) };
     detachResize = attachResizeRebuild(k, engine, hudState);
@@ -253,11 +265,12 @@ export default function register(k, engine) {
     // Dust puffs kicked up behind the wheels while traveling.
     if (MOTION_OK) {
       loops.push(k.loop(0.4, () => {
-        if (paused) return;
+        if (paused || painting) return;
         draw.spawnDustPuff(k, WAGON_X - 50 + Math.random() * 100, WAGON_Y + 44 + Math.random() * 5);
       }));
     }
 
+    const beforeWeather = illustrated ? new Set(k.get()) : null;
     // ── Weather FX ──
     // Kind and odds come from the segment's weatherBias (the same pair the 3D
     // layer feeds vfx.setWeather), not a mile threshold. The roll is seeded off
@@ -269,41 +282,47 @@ export default function register(k, engine) {
 
     if (weather === "rain" && MOTION_OK) {
       loops.push(k.loop(0.05, () => {
-        if (paused) return;
+        if (paused || painting) return;
         const startY = -10;
         const speed = 5 + k.rand(0, 3);
         const drop = k.add([k.rect(1, 8), k.pos(Math.random() * 640, startY), k.color(96, 120, 180), k.opacity(0.6), k.z(40)]);
+        weatherParticles.add(drop);
         drop.onUpdate(() => {
+          if (paused || painting) return;
           drop.pos.y += speed; drop.pos.x -= 0.5;
           const t = k.clamp((drop.pos.y - startY) / (480 - startY), 0, 1);
           drop.opacity = 0.6 * (1 - k.easings.easeInQuad(t));
-          if (drop.pos.y > 480) drop.destroy();
+          if (drop.pos.y > 480) { weatherParticles.delete(drop); drop.destroy(); }
         });
       }));
     } else if (weather === "snow" && MOTION_OK) {
       loops.push(k.loop(0.1, () => {
-        if (paused) return;
+        if (paused || painting) return;
         const startY = -10;
         const speed = 1 + k.rand(0, 1);
         const flake = k.add([k.circle(2), k.pos(Math.random() * 640, startY), k.color(248, 248, 255), k.opacity(0.7), k.z(40)]);
+        weatherParticles.add(flake);
         flake.onUpdate(() => {
+          if (paused || painting) return;
           flake.pos.y += speed; flake.pos.x += Math.sin(k.time() * 3 + flake.pos.y * 0.1) * 0.5;
           const t = k.clamp((flake.pos.y - startY) / (480 - startY), 0, 1);
           flake.opacity = 0.7 * (1 - k.easings.easeInQuad(t));
-          if (flake.pos.y > 480) flake.destroy();
+          if (flake.pos.y > 480) { weatherParticles.delete(flake); flake.destroy(); }
         });
       }));
     } else if (weather === "dust" && MOTION_OK) {
       loops.push(k.loop(0.08, () => {
-        if (paused) return;
+        if (paused || painting) return;
         const startX = 660;
         const speed = 2 + k.rand(0, 2);
         const p = k.add([k.circle(2), k.pos(startX, 250 + Math.random() * 200), k.color(...draw.PALETTE.dirtLight), k.opacity(0.4), k.z(40)]);
+        weatherParticles.add(p);
         p.onUpdate(() => {
+          if (paused || painting) return;
           p.pos.x -= speed; p.pos.y += Math.sin(k.time() * 2) * 0.3;
           const t = k.clamp((startX - p.pos.x) / (startX + 20), 0, 1);
           p.opacity = 0.4 * (1 - k.easings.easeInQuad(t));
-          if (p.pos.x < -20 || p.opacity <= 0) p.destroy();
+          if (p.pos.x < -20 || p.opacity <= 0) { weatherParticles.delete(p); p.destroy(); }
         });
       }));
     }
@@ -364,7 +383,7 @@ export default function register(k, engine) {
         const pulsePhase = rng() * Math.PI * 2;
 
         p.onUpdate(() => {
-          if (paused) return;
+          if (paused || painting) return;
           const t = k.time();
 
           if (isHighTone) {
@@ -395,6 +414,32 @@ export default function register(k, engine) {
           }
         });
       }
+    }
+
+    if (illustrated) {
+      scenery.push(...k.get().filter(o => !beforeWeather.has(o)));
+      const visible = scenery.filter(o => !o.hidden);
+      const fallback = (error) => {
+        if (departed) return;
+        painting?.dispose();
+        painting = null;
+        for (const o of visible) o.hidden = false;
+        console.warn("Using standard travel scenery", error);
+      };
+      const tick = () => painting.draw(engine, k.dt(), paused, !isMotionOk());
+      import("../lib/overland-scene.mjs").then(m => m.createScenery()).then(layer => {
+        if (departed) return;
+        painting = layer;
+        tick();
+        painting.mount();
+        for (const o of visible) o.hidden = true;
+        for (const p of weatherParticles) p.destroy?.();
+        weatherParticles.clear();
+      }).catch(fallback);
+      k.onUpdate(() => {
+        if (!painting || departed) return;
+        try { tick(); } catch (error) { fallback(error); }
+      });
     }
 
     // ── Floating text ──
@@ -454,6 +499,7 @@ export default function register(k, engine) {
       window.audio?.setWeather(curWeather === "clear" ? "none" : curWeather, curWeather === "clear" ? 0 : (curBias?.intensity ?? 0));
 
       updateHud(k, engine, hudState);
+      refreshLevers();
       window.__zenHud?.notifyActivity?.();
       // One juice call per advance, escalated to the worst outcome in the
       // batch — firing per event stacks flashes/shake queues (4 illnesses in
@@ -574,6 +620,54 @@ export default function register(k, engine) {
       overlay.classList.add("active");
     }
 
+    // Pace and rations used to live only inside Pause. A player who never
+    // pauses could not slow down or eat less. The row starts at y=62 so it
+    // stays clear of the top-left pause shortcut (y < 60).
+    const PACES = ["steady", "strenuous", "grueling"];
+    const RATIONS = ["filling", "meager", "bare_bones"];
+    const prettyLever = (s) => String(s).replace(/_/g, " ");
+    const currentPace = () => engine.pendingPace || engine.settings?.pace || "steady";
+    const currentRations = () => engine.pendingRations || engine.settings?.rations || "filling";
+    // y=62 sits below the top-left pause shortcut (clicks with y < 60).
+    const pacePill = addActionPill(k, {
+      x: 8, y: 62, w: 176, h: 26,
+      label: "Pace: steady",
+      onClick: () => { if (!paused) cyclePace(); },
+      z: 60,
+    });
+    const rationsPill = addActionPill(k, {
+      x: 192, y: 62, w: 200, h: 26,
+      label: "Rations: filling",
+      onClick: () => { if (!paused) cycleRations(); },
+      z: 60,
+    });
+    const foodWarn = k.add([
+      k.text("", { size: 13 }),
+      k.pos(320, 104),
+      k.anchor("center"),
+      k.color(...draw.PALETTE.hpRed),
+      k.fixed(),
+      k.z(61),
+    ]);
+    function refreshLevers() {
+      pacePill.labelText.text = "Pace: " + prettyLever(currentPace());
+      rationsPill.labelText.text = "Rations: " + prettyLever(currentRations());
+      const food = engine.supplies?.food;
+      foodWarn.text = typeof food === "number" && food <= 25
+        ? "Food is low. Hunt, or cut rations."
+        : "";
+    }
+    function cycleList(list, cur, apply) {
+      // Unknown current value lands on the first entry: (-1 + 1) % n === 0.
+      const next = list[(list.indexOf(cur) + 1) % list.length];
+      apply(next);
+      refreshLevers();
+    }
+    function cyclePace() { cycleList(PACES, currentPace(), (pace) => engine.changePace(pace)); }
+    function cycleRations() { cycleList(RATIONS, currentRations(), (rations) => engine.changeRations(rations)); }
+    refreshLevers();
+    engineOn("settingsChanged", refreshLevers);
+
     // ── Pause ──
     let pauseOverlay = null;
     function togglePause() {
@@ -603,39 +697,22 @@ export default function register(k, engine) {
         };
         const statsText = k.add([k.text(buildStatsLines().join("\n"), { size: 12, width: 400 }), k.pos(320, 168), k.anchor("center"), k.color(...draw.PALETTE.parchment), k.z(101), "pauseTag"]);
 
-        // ── Pace + rations controls (IMPROVEMENT_ROADMAP §1.3) ──
-        // changePace()/changeRations() previously had zero callers, so the
-        // difficulty levers were dead. Cycle buttons live in the pause overlay;
-        // the chosen value is sent on the next /api/advance via pendingPace/
-        // pendingRations. Server accepts the override (index.ts force_pace/
-        // force_rations). Pretty labels for bare_bones.
-        const PACES = ["steady", "strenuous", "grueling"];
-        const RATIONS = ["filling", "meager", "bare_bones"];
-        const pretty = (s) => String(s).replace(/_/g, " ");
-        const settings = engine.settings;
-        let curPace = engine.pendingPace || settings?.pace || "steady";
-        let curRations = engine.pendingRations || settings?.rations || "filling";
-
+        // Same levers as the trail row. Pause reads engine.pendingPace so a
+        // change here and a change on the trail cannot drift apart.
         const makeCycle = (label, getCur, onCycle, y) => {
           const rowY = y;
           k.add([k.text(label, { size: 13 }), k.pos(170, rowY), k.anchor("left"), k.color(...draw.PALETTE.parchment), k.z(101), "pauseTag"]);
-          const valText = k.add([k.text(pretty(getCur()), { size: 14 }), k.pos(330, rowY), k.anchor("left"), k.color(...draw.PALETTE.gold), k.z(102), "pauseTag"]);
+          const valText = k.add([k.text(prettyLever(getCur()), { size: 14 }), k.pos(330, rowY), k.anchor("left"), k.color(...draw.PALETTE.gold), k.z(102), "pauseTag"]);
           const btn = k.add([
             k.rect(28, 24, { radius: 4 }), k.pos(290, rowY - 12), k.color(46, 139, 87), k.opacity(0.9), k.area(), k.z(102), "pauseTag",
           ]);
           k.add([k.text(">", { size: 16 }), k.pos(304, rowY), k.anchor("center"), k.color(255, 255, 255), k.z(103), "pauseTag"]);
-          btn.onClick(() => { onCycle(); valText.text = pretty(getCur()); });
+          btn.onClick(() => { onCycle(); valText.text = prettyLever(getCur()); });
           return btn;
         };
 
-        makeCycle("Pace:", () => curPace, () => {
-          curPace = PACES[(PACES.indexOf(curPace) + 1) % PACES.length];
-          engine.changePace(curPace);
-        }, 278);
-        makeCycle("Rations:", () => curRations, () => {
-          curRations = RATIONS[(RATIONS.indexOf(curRations) + 1) % RATIONS.length];
-          engine.changeRations(curRations);
-        }, 308);
+        makeCycle("Pace:", currentPace, cyclePace, 278);
+        makeCycle("Rations:", currentRations, cycleRations, 308);
 
         // ── Journal viewer + Travel speed toggle ──
         const utilY = 334, utilH = 26, utilW = 112;

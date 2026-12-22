@@ -82,8 +82,10 @@ async function restoreFetch(h: Harness) {
 // canvas (reaches kaplay whether it listens on the canvas or the document),
 // then wait for the camp button to exist.
 async function openPause(h: Harness) {
+  // The painted trail canvas sits in front of the game canvas in the DOM, so
+  // "the first canvas" is no longer the one Kaplay listens on.
   await h.page.evaluate(() => {
-    const canvas = document.querySelector("canvas");
+    const canvas = document.querySelector("canvas:not(#painted-trail)");
     canvas?.dispatchEvent(new KeyboardEvent("keydown", { key: "p", code: "KeyP", bubbles: true }));
     setTimeout(() => {
       canvas?.dispatchEvent(new KeyboardEvent("keyup", { key: "p", code: "KeyP", bubbles: true }));

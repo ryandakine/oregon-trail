@@ -3,7 +3,7 @@
 //   §1.1 the five mid-run scenes are tap-reachable without a keyboard
 //   §1.3 Hunt + pace/rations controls are wired to the existing engine methods
 //   §1.4 localStorage meta-progression surfaces on the title screen
-//   §1.5 the "written live by Claude" loading overlay subscribes to 'loading'
+//   §1.5 the wait overlay subscribes to 'loading' and does not name a vendor
 //   §2   emoji trail strip, random-names button, lazy html2canvas
 // If any of these regress, a user-facing capability the roadmap shipped is gone.
 
@@ -162,7 +162,7 @@ describe("agency + virality features", () => {
     expect(s.kaplayErrors).toEqual([]);
   });
 
-  // ── §1.5 "Written live by Claude" loading overlay subscribes to 'loading' ──
+  // ── §1.5 wait overlay subscribes to 'loading' and does not name a vendor ──
   it("T-loading-overlay: emit('loading', true) shows the AI overlay, false hides it", async () => {
     const result = await h.page.evaluate(() => {
       // Not on the TONE scene (which runs its own inline loading state).
@@ -176,7 +176,8 @@ describe("agency + virality features", () => {
       return { shownDisplay, shownText, hiddenDisplay };
     });
     expect(result.shownDisplay).not.toBe("none");
-    expect(result.shownText).toContain("Claude");
+    expect(result.shownText).toContain("Written live as you play.");
+    expect(result.shownText).not.toContain("Claude");
     expect(result.hiddenDisplay).toBe("none");
   });
 

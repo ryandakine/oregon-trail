@@ -112,12 +112,9 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
-// ── "Written live by Claude" loading overlay (IMPROVEMENT_ROADMAP §1.5) ──
-// engine.emit('loading', true|false) fires around every ~8s LLM call. Without
-// a subscriber the wait reads as a hang on the exact feature being demoed.
-// Frame it instead. Copy mirrors tone.js:89-92. The tone scene runs its own
-// inline loading state, so suppress this global one while on TONE to avoid a
-// double overlay.
+// Wait overlay for each live model call. The worker is Cloudflare Workers AI
+// (wrangler.toml LLM_PROVIDER), so this line must not name Claude. The tone
+// scene has its own loading state; hide this one while on TONE.
 const aiLoadingEl = document.createElement("div");
 aiLoadingEl.id = "ai-loading";
 aiLoadingEl.setAttribute("role", "status");
@@ -131,7 +128,7 @@ aiLoadingEl.style.cssText = [
 ].join(";");
 aiLoadingEl.innerHTML = `
   <p style="color:#d4a030;font-size:1.15rem;margin:0;">The trail unfolds…</p>
-  <p style="font-size:0.9rem;opacity:0.75;margin:0;">Written live by Claude.</p>
+  <p style="font-size:0.9rem;opacity:0.75;margin:0;">Written live as you play.</p>
 `;
 document.body.appendChild(aiLoadingEl);
 
