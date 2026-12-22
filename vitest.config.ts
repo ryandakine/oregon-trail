@@ -20,11 +20,11 @@ export default defineConfig({
           // 5s is too tight for scene smokes that wait for typewriters etc.
           testTimeout: 30000,
           hookTimeout: 30000,
-          // Tests share a browser via ref-counting in harness.ts. Running
-          // in-parallel over one browser is fine; across many workers it's
-          // redundant (each worker launches its own chromium).
+          // Each file starts its own server (free port) and its own chromium,
+          // so files are independent. Three at a time keeps the suite inside
+          // the commit gate's time limit without starving the 3D tests.
           pool: "forks",
-          poolOptions: { forks: { singleFork: true } },
+          poolOptions: { forks: { minForks: 1, maxForks: 3 } },
         },
       },
     ],

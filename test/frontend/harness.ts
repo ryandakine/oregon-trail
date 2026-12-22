@@ -105,7 +105,12 @@ export async function startHarness(opts: { args?: string[]; blockServiceWorkers?
   await page.goto(`${url}/?test=1`, { waitUntil: "domcontentloaded" });
 
   const waitForReady = async () => {
-    await page.waitForFunction(() => !!window.k && !!window.engine, { timeout: 15000 });
+    // Wait for the first scene too: main.js opens the title once assets are in,
+    // and on a busy machine that would replace a scene a test had already opened.
+    await page.waitForFunction(() => {
+      const k = window.k as unknown as { getSceneName?(): string | null } | undefined;
+      return !!window.engine && !!k?.getSceneName?.();
+    }, null, { timeout: 15000 });
     await page.waitForTimeout(300);
   };
 
@@ -160,7 +165,14 @@ export async function startHarness(opts: { args?: string[]; blockServiceWorkers?
   const goScene = async (name: string, data?: unknown) => {
     await page.evaluate(
       ([n, d]) => {
-        (window as unknown as { k: { go: (n: string, d?: unknown) => void } }).k.go(n as string, d);
+        // Kaplay switches at the end of a frame, so resolve when the old scene is
+        // left. The new one may move straight on (a resolved Long Night does).
+        const { k } = window as unknown as { k: { go(n: string, d?: unknown): void; onSceneLeave(f: () => void): void } };
+        return new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error(`scene "${n}" never opened`)), 10000);
+          k.onSceneLeave(() => { clearTimeout(timer); resolve(); });
+          k.go(n as string, d);
+        });
       },
       [name, data ?? null] as [string, unknown],
     );
