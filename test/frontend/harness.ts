@@ -89,7 +89,12 @@ export async function startHarness(): Promise<Harness> {
   await page.goto(`${url}/?test=1`, { waitUntil: "domcontentloaded" });
 
   const waitForReady = async () => {
-    await page.waitForFunction(() => !!window.k && !!window.engine, { timeout: 15000 });
+    // Wait for the title itself: main.js opens it a moment after the loading
+    // scene, and on a busy machine it would replace a scene a test had already opened.
+    await page.waitForFunction(() => {
+      const k = window.k as unknown as { getSceneName?(): string | null } | undefined;
+      return !!window.engine && k?.getSceneName?.() === "title";
+    }, null, { timeout: 15000 });
     await page.waitForTimeout(300);
   };
 
