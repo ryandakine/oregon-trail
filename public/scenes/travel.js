@@ -544,7 +544,12 @@ export default function register(k, engine) {
     // Bottom-left: (H) Hunt. Bottom-right: (P) Pause, with (M) Sound/Muted
     // stacked cleanly above it — all clear of the floating text column
     // (x=120..520) and bottom party panel (y=440..480).
-    const goHunt = () => { engine.track('hunt_started'); engine.startHunt(); };
+    const goHunt = () => {
+      if (engine._pendingHuntOnTravel) return; // already waiting for this day to load
+      engine.track('hunt_started');
+      engine.startHunt();
+      if (engine._pendingHuntOnTravel) showFloatingText("You'll hunt at the next chance.");
+    };
     addActionPill(k, {
       x: 8, y: 404, w: 92, h: 26,
       label: "(H) Hunt",

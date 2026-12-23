@@ -840,6 +840,10 @@ class GameEngine {
       this.emit('error', { message: e.message, recoverable: true });
     } finally {
       this._advancing = false;
+      // A hunt asked for while this day was loading. If the day brought no stop
+      // the wagon is still on the trail, so hunt now; otherwise the travel scene
+      // opens it on the way back.
+      if (this.state === 'TRAVEL' && this.consumePendingHunt()) this.startHunt();
     }
   }
 
@@ -1201,6 +1205,12 @@ class GameEngine {
 
   startHunt() {
     if (this.state !== 'TRAVEL') return;
+    // The day being loaded decides the next screen and would replace the hunt.
+    // Keep the request until the wagon is next on the trail.
+    if (this._advancing) {
+      this._pendingHuntOnTravel = true;
+      return;
+    }
     this.pauseAdvance();
     this.transition('HUNTING');
   }
@@ -1311,6 +1321,7 @@ class GameEngine {
     this.pendingPace = null;
     this.pendingRations = null;
     this._advancePaused = false;
+    this._pendingHuntOnTravel = false;
     this.cancelQueuedAdvance();
     this.clearResultBeat();
     this.activeChallenge = null;

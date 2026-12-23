@@ -84,6 +84,75 @@ describe("agency + virality features", () => {
     expect(reached).toBe("HUNTING");
   });
 
+  // ── Hunt pressed while a travel day is still loading ──
+  // The day's answer decides the next screen, so a hunt opened before it lands
+  // was swept away by the event, river or landmark. The press has to survive:
+  // the hunt opens once the wagon is next on the trail.
+  // Presses H twice during the held day, then lets the server answer.
+  const huntDuringDay = async (answer: { trigger: string | null; fail?: boolean }) => {
+    await h.page.evaluate(() => {
+      const e = window.engine;
+      e.pauseAdvance();
+      e._pendingHuntOnTravel = false;
+    });
+    await h.seedEngine({ profession: "farmer", supplies: { ammo: 20 } });
+    await h.page.evaluate(() => {
+      const e = window.engine;
+      e.currentEvent = null;
+      e.api = () => new Promise((resolve, reject) => { window.__day = { resolve, reject }; });
+      e.transition("TRAVEL");
+    });
+    // The travel screen starts the day itself after its short dwell.
+    await h.page.waitForFunction(() => window.engine._advancing === true, null, { timeout: 10000 });
+    await h.page.keyboard.press("h");
+    await h.page.keyboard.press("h");
+    await h.page.waitForTimeout(100);
+    return h.page.evaluate(async ({ trigger, fail }) => {
+      const e = window.engine;
+      const notices = window.k.get("*", { recursive: true })
+        .filter((o: { text?: string }) => o.text === "You'll hunt at the next chance.").length;
+      const whileLoading = e.state;
+      if (fail) window.__day.reject(new Error("offline"));
+      else window.__day.resolve({ signed_state: e.signedState, trigger, trigger_data: {}, summaries: [], days_advanced: 1 });
+      // Read before the next frame: the scene for the trigger is not under test.
+      await new Promise((r) => setTimeout(r, 0));
+      return { whileLoading, notices, after: e.state };
+    }, answer);
+  };
+
+  for (const [trigger, screen] of [["event", "EVENT"], ["river", "RIVER"], ["landmark", "LANDMARK"]]) {
+    it(`T-hunt-loading-${trigger}: the hunt waits for the ${trigger}, then opens`, async () => {
+      const day = await huntDuringDay({ trigger });
+      expect(day).toEqual({ whileLoading: "TRAVEL", notices: 1, after: screen });
+      await h.page.evaluate(() => {
+        window.engine.currentEvent = null;
+        window.engine.transition("TRAVEL");
+      });
+      await h.page.waitForFunction(() => window.engine.state === "HUNTING", null, { timeout: 5000 });
+      expect(await h.page.evaluate(() => window.engine._pendingHuntOnTravel)).toBe(false);
+    });
+  }
+
+  it("T-hunt-loading-quiet: the hunt opens at once when the day brings nothing", async () => {
+    expect((await huntDuringDay({ trigger: null })).after).toBe("HUNTING");
+    // The next day must not start behind the hunt.
+    expect(await h.page.evaluate(() => window.engine._advanceTimer)).toBeNull();
+  });
+
+  it("T-hunt-loading-error: the hunt still opens when the day fails to load", async () => {
+    expect((await huntDuringDay({ trigger: null, fail: true })).after).toBe("HUNTING");
+  });
+
+  it("T-hunt-loading-restart: a waiting hunt does not carry into a new game", async () => {
+    await huntDuringDay({ trigger: "wipe" });
+    const pending = await h.page.evaluate(() => {
+      window.engine.restart();
+      return window.engine._pendingHuntOnTravel;
+    });
+    expect(pending).toBe(false);
+    await h.page.evaluate(() => { delete window.engine.api; });
+  });
+
   // ── §1.3 Landmark Hunt routes back to TRAVEL with a pending-hunt flag ──
   it("T-agency-landmark-hunt: landmark Hunt sets pending flag + returns to TRAVEL", async () => {
     await h.seedEngine({ profession: "farmer", supplies: { money: 20000 } });
