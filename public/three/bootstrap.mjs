@@ -45,6 +45,8 @@ import { makeFpsGate } from './fps-gate.mjs';
 // unchanged (Kaplay transparent → body background shows through).
 const WORLD_STATES = new Set(['TRAVEL', 'RIVER', 'LANDMARK', 'HUNTING', 'DEATH', 'ARRIVAL']);
 
+const REDUCED_MOTION = !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
 const WAGON_SPEED = 1.9; // world-units/sec — plodding ox pace, drives scroll + gaits
 
 // Pure, DETERMINISTIC weather from distance. The game derives weather bands from
@@ -173,7 +175,9 @@ export function initThree(engine) {
 
   const canvas = document.createElement('canvas');
   canvas.id = 'three-canvas';
-  canvas.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;z-index:0;display:none;';
+  // Behind the Kaplay canvas (index.html lifts that one to z-index 1) and deaf
+  // to the pointer, so every click and tap reaches the game's own controls.
+  canvas.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;z-index:0;display:none;pointer-events:none;';
   document.body.insertBefore(canvas, document.body.firstChild);
 
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
@@ -294,17 +298,27 @@ export function initThree(engine) {
 
   // ── River crossing (M3): carve the terrain channel + mount the water sheet.
   // Mounted on demand (RIVER scene / river preset), torn down on exit.
-  let river = null; // { water, dressing, absZ }
+  let river = null; // { water, dressing, absZ, setback, widthFt, waterY }
   function enterRiver({ widthFt = 230, fordDifficulty = 3 } = {}) {
     if (river) exitRiver();
-    const absZ = scrollZ - 9.5; // just ahead of the halted wagon
     const w = ftToWorld(widthFt);
-    // Cut the channel to a LEVEL bed below the average bank height, then float
-    // the water sheet a fixed clearance above that bed — depth is uniform along
-    // the whole sheet, so foam hugs only the real shorelines.
-    const bankAvg = (terrain.heightAt(0, absZ - (w / 2 + 4)) + terrain.heightAt(0, absZ + (w / 2 + 4))) / 2;
-    const bedY = bankAvg - 1.6;
-    terrain.setRiver({ absZ, halfWidth: w / 2 + 3.0, bedY });
+    const halfWidth = w / 2 + 3.0;
+    // The near bank has to stay in front of the halted team however wide the
+    // river is; a fixed distance put the wagon in the water on big crossings.
+    const setback = Math.max(9.5, halfWidth + 3.3);
+    const absZ = scrollZ - setback;
+    // Cut the channel to a LEVEL bed below the LOWEST ground beside it (both
+    // banks and the spot the wagon stands on), then float the water sheet a
+    // fixed clearance above that bed — depth is uniform along the whole sheet,
+    // so foam hugs only the real shorelines, and water never stands higher than
+    // the wagon. An average let a low near bank sit under water.
+    const bankY = Math.min(
+      terrain.heightAt(0, absZ - (w / 2 + 4)),
+      terrain.heightAt(0, absZ + (w / 2 + 4)),
+      terrain.heightAt(terrain.trailXAt(scrollZ), scrollZ),
+    );
+    const bedY = bankY - 1.6;
+    terrain.setRiver({ absZ, halfWidth, bedY });
     const water = createRiver({
       waterNormals: textures.waterNormalMaps(),
       widthFt, fordDifficulty, terrain, riverZ: absZ,
@@ -315,7 +329,7 @@ export function initThree(engine) {
     const dressing = createBankDressing({ terrain, riverZ: absZ, textures });
     dressing.position.z = -scrollZ;
     scene.add(dressing);
-    river = { water, dressing, absZ };
+    river = { water, dressing, absZ, setback, widthFt, waterY: bedY + 1.25 };
     grass.invalidate(); // re-seed tufts around the carved channel
     moving = false; // travel halts at a crossing
   }
@@ -327,7 +341,7 @@ export function initThree(engine) {
     terrain.setRiver(null);
     grass.invalidate();
     river = null;
-    moving = true;
+    moving = !REDUCED_MOTION;
   }
 
   // ── Night camp (M4): campfire + dressing + the party gathered around it.
@@ -362,7 +376,7 @@ export function initThree(engine) {
       w.group.rotation.y = camp.saved[i].rotY;
     });
     camp = null;
-    moving = true;
+    moving = !REDUCED_MOTION;
   }
 
   // ── Landmark (M5): fort / Chimney Rock / settlement / etc. The wagon halts
@@ -391,7 +405,7 @@ export function initThree(engine) {
     if (landmark.padded) terrain.setFlatPad(null);
     grass.invalidate();
     landmark = null;
-    moving = true;
+    moving = !REDUCED_MOTION;
   }
 
   // ── Hunting (M7): grazing game scattered across the meadow ahead. ──
@@ -423,7 +437,7 @@ export function initThree(engine) {
     if (!hunting) return;
     for (const { a } of hunting.animals) { scene.remove(a.group); a.dispose(); }
     hunting = null;
-    moving = true;
+    moving = !REDUCED_MOTION;
   }
 
   // ── Death (M7): a trailside grave beside the halted wagon, somber mood. ──
@@ -450,7 +464,7 @@ export function initThree(engine) {
     terrain.setFlatPad(null);
     grass.invalidate();
     death = null;
-    moving = true;
+    moving = !REDUCED_MOTION;
   }
 
   // ── Arrival (M7): Oregon City vista — the destination landmark. ──
@@ -474,7 +488,7 @@ export function initThree(engine) {
     terrain.setFlatPad(null);
     grass.invalidate();
     arrival = null;
-    moving = true;
+    moving = !REDUCED_MOTION;
   }
 
   const sky = createSky({ cloudTexture: textures.cloudTexture(), lowDetail: !HIGH });
@@ -529,6 +543,15 @@ export function initThree(engine) {
   const wagon = createWagon({ textures, outline: HIGH });
   wagon.group.rotation.y = -Math.PI / 2; // model forward (-X, tongue) → world -Z
   caravan.add(wagon.group);
+  // Authored wagon model: an optional upgrade over the primitives above. Any
+  // failure (missing, corrupt, blocked, off-contract) is not an error for the
+  // player — the procedural wagon is already on screen and simply stays.
+  // Imported lazily so a loader that fails to fetch costs the model, not the
+  // whole 3D layer.
+  import('./hero-models.mjs')
+    .then((m) => m.loadModel('/assets/models/wagon.glb'))
+    .then((root) => { if (!killed) wagon.adoptModel(root); })
+    .catch((err) => console.info('3D wagon model not used; keeping the built-in wagon:', err?.message || err));
 
   // Yoked pair + pole reaching back toward the wagon tongue.
   const team = createOxTeam({ outline: HIGH });
@@ -550,10 +573,12 @@ export function initThree(engine) {
   const teamShadow = createContactShadow(2.6, 3.2, 0.36);
   teamShadow.position.set(0, 0.04, -3.0);
   caravan.add(teamShadow);
+  const walkerShadows = [];
   for (const w of walkers) {
     const s = createContactShadow(0.8, 0.8, 0.34);
     s.position.set(w.group.position.x, 0.04, w.group.position.z);
     caravan.add(s);
+    walkerShadows.push(s);
   }
 
   // ── Post: RenderPass → UnrealBloom → OutputPass(ACES) → grade. No pmndrs. ──
@@ -625,7 +650,22 @@ export function initThree(engine) {
 
   // M0: swallow context-loss so the 2D game stays alive; a webglcontextrestored
   // rebuild lands with the full dispose/lifecycle work later in M1.
-  canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); }, false);
+  // A lost context draws nothing, so step aside (the 2D scenery comes back via
+  // three/active.mjs) until the browser hands the context back.
+  let contextLost = false;
+  canvas.addEventListener('webglcontextlost', (e) => {
+    e.preventDefault();
+    contextLost = true;
+    canvas.style.display = 'none';
+    document.body.classList.remove('three-on');
+  }, false);
+  canvas.addEventListener('webglcontextrestored', () => {
+    contextLost = false;
+    if (killed) return;
+    resize(); // the new context starts with default buffers and viewport
+    warmupLeft = WARMUP_FRAMES; // every shader recompiles; do not judge fps on that
+    if (visible) { canvas.style.display = 'block'; document.body.classList.add('three-on'); }
+  }, false);
 
   // ── Per-scene presets (§5a): camera framing + fog depth + time-of-day.
   // Sun/hemi/fog COLOR all derive from the sky palette at todT, so a preset is
@@ -685,7 +725,8 @@ export function initThree(engine) {
   function preset(name, opts = {}) {
     const p = PRESETS[name] || PRESETS.travel;
     // The river preset owns a mounted crossing; every other preset clears it.
-    if (name === 'river' && !river) enterRiver(opts);
+    // Fresh trigger data remounts it: one crossing can follow another directly.
+    if (name === 'river' && (!river || 'widthFt' in opts)) enterRiver(opts);
     else if (name !== 'river' && river) exitRiver();
     // The night preset owns a mounted camp; every other preset clears it.
     if (name === 'night' && !camp) enterCamp();
@@ -693,17 +734,17 @@ export function initThree(engine) {
     // The fort preset owns a mounted landmark; every other preset clears it.
     // type/name come from the live `currentLandmark` (server-enriched); the
     // fort defaults are the harness fallback only.
-    if (name === 'fort' && !landmark) enterLandmark({ type: opts.type || 'fort', name: opts.name || 'Fort Laramie' });
+    if (name === 'fort' && (!landmark || 'type' in opts)) enterLandmark({ type: opts.type || 'fort', name: opts.name || 'Fort Laramie' });
     else if (name !== 'fort' && landmark) exitLandmark();
     // Each remaining mounted scene is owned by its matching preset.
     if (name === 'hunting' && !hunting) enterHunting(); else if (name !== 'hunting' && hunting) exitHunting();
     if (name === 'death' && !death) enterDeath(); else if (name !== 'death' && death) exitDeath();
     if (name === 'arrival' && !arrival) enterArrival(); else if (name !== 'arrival' && arrival) exitArrival();
     todT = p.t;
+    framing = p;
+    framingName = PRESETS[name] ? name : 'travel';
     camera.fov = p.fov;
-    camera.position.set(...p.cam);
-    camera.lookAt(...p.look);
-    camera.updateProjectionMatrix();
+    camera.updateProjectionMatrix(); // pose() below seats the camera on the ground
     baseFogNear = p.fog[0];
     baseFogFar = p.fog[1];
     // The preset's lantern value is the scene's LIT intensity (the camp wants a
@@ -717,7 +758,12 @@ export function initThree(engine) {
 
   // ── Animation: everything is a pure function of scrollZ (+ todT) ──
   let scrollZ = 0;
-  let moving = true;
+  let framing = PRESETS.travel;
+  let framingName = 'travel';
+  const _look = new THREE.Vector3();
+  const _target = new THREE.Vector3();
+  const SIGHT_STEPS = 12;
+  let moving = !REDUCED_MOTION;
   let frozen = false;
   let visible = false;
   let baseFogNear = 50;
@@ -733,12 +779,61 @@ export function initThree(engine) {
   // frame is the exact pre-arc frame — the regression baseline.
   applyArc(0);
 
+  // The presets are framings relative to level ground at height 0, but the
+  // terrain rolls: at an arbitrary mile the subject can sit metres above or
+  // below that, which used to leave the lens inside a hillside. Lift the whole
+  // framing by the ground height under what it is looking at (the caravan for
+  // the river shot, whose look point is down in the carved channel), then raise
+  // the lens until nothing it is meant to show is hidden behind a hill.
+  // How far the lens must rise for a clear line to `target`. Lifting the lens
+  // by R lifts the line by R*(1-s) at fraction s of the way, hence the divide.
+  // The last stretch is skipped: ground right beside a subject is the subject's
+  // own footing, and no camera height would clear it.
+  function clearSightLine(d, target) {
+    const c = camera.position;
+    let raise = 0;
+    for (let i = 0; i <= SIGHT_STEPS; i++) {
+      const s = (i / SIGHT_STEPS) * 0.85;
+      const ground = terrain.heightAt(c.x + (target.x - c.x) * s, d + c.z + (target.z - c.z) * s);
+      const line = c.y + (target.y - c.y) * s;
+      raise = Math.max(raise, (ground + 1 - s - line) / (1 - s));
+    }
+    return raise;
+  }
+
+  function seatCamera(d) {
+    const p = framing;
+    const lift = framingName === 'river'
+      ? caravan.position.y
+      : terrain.heightAt(p.look[0], d + p.look[2]);
+    camera.position.set(p.cam[0], p.cam[1] + lift, p.cam[2]);
+    _look.set(p.look[0], p.look[1] + lift, p.look[2]);
+    // A wide river is set back further: look further out to keep it in frame.
+    if (river) _look.z -= (river.setback - 9.5) * 0.5;
+    let raise = clearSightLine(d, _look);
+    if (hunting) for (const { a } of hunting.animals) {
+      _target.copy(a.group.position);
+      _target.y += 1; // the body, not the hooves in the grass
+      raise = Math.max(raise, clearSightLine(d, _target));
+    }
+    camera.position.y += raise;
+    camera.lookAt(_look);
+  }
+
   function pose(d) {
     terrain.update(0, d);
     grass.update(d);
     // The caravan tracks the trail's sway/height at its own absolute position.
     const tx = terrain.trailXAt(d);
     caravan.position.set(tx, terrain.heightAt(tx, d), 0);
+    // Walkers are off to the side, where the ground is higher or lower than under
+    // the wagon. At camp they sit level with the fire.
+    walkers.forEach(({ group: g }, i) => {
+      const y = camp ? 0 : terrain.heightAt(tx + g.position.x, d + g.position.z) - caravan.position.y;
+      g.position.y = y;
+      walkerShadows[i].position.y = y + 0.04;
+    });
+    seatCamera(d);
     wagon.setPhase(d);
     team.setPhase(d);
     walkers[0].setPhase(d + 0.2);
@@ -887,7 +982,7 @@ export function initThree(engine) {
     if (killed) return;
     rafId = requestAnimationFrame(frame);
     const dt = clock.getDelta();
-    if (!visible || frozen) return;
+    if (!visible || frozen || contextLost) return; // a lost context draws nothing: stand still
     // Sample only real rendered frames (past the visible/frozen gate). Skip the
     // warm-up (shader compiles), drop dt>0.1s artifacts (tab-switch / RAF
     // throttle) and any frame while the tab is hidden, then decide once the
@@ -937,9 +1032,28 @@ export function initThree(engine) {
     terrain, sky, wagon, team, walkers, vfx,
     preset, renderOnce,
     get lantern() { return wagon.lantern; },
-    show() { visible = true; canvas.style.display = 'block'; resize(); },
-    hide() { visible = false; canvas.style.display = 'none'; frozen = false; },
-    setMoving(m) { moving = !!m; audio.setMoving(moving); },
+    // Once downgraded the renderer is dead for this page load: a later world
+    // state must not put a frozen canvas back in front of the player.
+    show() {
+      if (killed) return;
+      visible = true;
+      if (!contextLost) { canvas.style.display = 'block'; document.body.classList.add('three-on'); }
+      resize();
+    },
+    hide() { visible = false; canvas.style.display = 'none'; document.body.classList.remove('three-on'); frozen = false; },
+    // True only while the world is really being drawn. The 2D scenes read this
+    // (three/active.mjs) to decide whether to draw their own scenery.
+    get active() { return visible && !killed && !contextLost; },
+    // Distance the world has scrolled; stands still while paused or halted.
+    get scrollZ() { return scrollZ; },
+    // 'glb' once the authored wagon has swapped in, else 'procedural'.
+    get wagonModel() { return wagon.model; },
+    // Give up on 3D for this page load (the frame-rate gate calls the same
+    // function). The 2D game carries on underneath.
+    downgrade() { downgrade(); },
+    // Reduced motion wins: the caravan never walks for a player who asked for
+    // stillness, whatever the scene requests.
+    setMoving(m) { if (killed) return; moving = !!m && !REDUCED_MOTION; audio.setMoving(moving); },
     setWeather,
     setGrade,
     get grade() { return gradeTier; },
@@ -955,6 +1069,9 @@ export function initThree(engine) {
     get weather() { return { kind: weatherKind, intensity: weatherIntensity }; },
     audio,
     get camp() { return camp; },
+    // Read-only facts for tests: where the water and the wagon's ground stand.
+    get river() { return river && { widthFt: river.widthFt, waterY: river.waterY }; },
+    get caravanY() { return caravan.position.y; },
     // Deterministically warm the campfire ember pool: emit from the fire tip +
     // step the seeded particle sim N times. Used by the night screenshot so the
     // still shows rising embers (the live emitter is rate-gated per frame).
@@ -1004,7 +1121,10 @@ export function initThree(engine) {
         || engine.tone
         || 'medium';
     };
+    let shown = null; // the screen the world is dressed for
     const applyState = (to, data) => {
+      shown = to;
+      if (killed) return; // 3D gave up: no terrain, models or audio for a dead canvas
       if (!WORLD_STATES.has(to)) { api.hide(); return; }
       setGrade(toneTier());
       // Before the preset: preset() poses immediately, and pose() reads the
@@ -1012,8 +1132,10 @@ export function initThree(engine) {
       applyArc(engine.milesTraveled);
       switch (to) {
         case 'TRAVEL':
-          api.setMoving(true);
           preset('travel');
+          // After the preset, which restarts the wagon when it leaves a halted
+          // screen. 3D can also finish loading while the player is paused.
+          api.setMoving(!engine._advancePaused);
           break;
         case 'RIVER': {
           const r = data || engine.currentRiver || {};
@@ -1060,6 +1182,11 @@ export function initThree(engine) {
       api.show();
     };
     engine.on('stateChange', ({ to, data }) => applyState(to, data));
+    engine.on('advancePaused', ({ paused }) => { if (shown === 'TRAVEL') api.setMoving(!paused); });
+    // The bundle loads after boot, so a resumed game can already be standing
+    // at a river or fort: pick up the current screen instead of waiting for
+    // the next transition.
+    if (WORLD_STATES.has(engine.state)) applyState(engine.state);
     // stateChange is NOT enough for the mood arc. engine.transition() only fires
     // when a day's advance produced a trigger; the routine case (`default:` in
     // the advance handler) just schedules the next advance, so a party can cover
@@ -1068,7 +1195,7 @@ export function initThree(engine) {
     // advance, triggered or not, which is the clock miles actually move on.
     // No pose() here: the render loop already poses every visible frame, and a
     // hidden or frozen world re-poses on its next preset().
-    engine.on('daysAdvanced', () => applyArc(engine.milesTraveled));
+    engine.on('daysAdvanced', () => { if (!killed) applyArc(engine.milesTraveled); });
   }
 
   window.__three = api;

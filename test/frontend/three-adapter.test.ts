@@ -19,7 +19,7 @@
 //   miles=1300 → snow    miles=750 → dust    DEATH/ARRIVAL → always 'none'
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { startHarness, type Harness } from "./harness";
+import { startHarness, GPU_ARGS, type Harness } from "./harness";
 
 declare global {
   interface Window {
@@ -35,7 +35,7 @@ describe("three-adapter: state→3D adapter + weather bridge", () => {
   let h: Harness;
 
   beforeAll(async () => {
-    h = await startHarness();
+    h = await startHarness({ args: GPU_ARGS });
     // Re-navigate with ?gfx=high to activate Three.js (startHarness uses ?test=1
     // which blocks 3D per shouldInit3D). Error listeners are already wired by
     // startHarness, so this second goto retains all captures.

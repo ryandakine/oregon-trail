@@ -3,6 +3,7 @@ import { createJuice } from "../lib/juice.mjs";
 import { drawSky, drawGround, drawMountains, drawHills, PALETTE, drawGlow, segmentColor } from "../lib/draw.mjs";
 import { segmentForMiles } from "../lib/segments.mjs";
 import { isAssetReady } from "../lib/assets.mjs";
+import { yieldSceneryTo3D } from "../three/active.mjs";
 
 export default function register(k, engine) {
   k.scene("landmark", (data) => {
@@ -28,6 +29,8 @@ export default function register(k, engine) {
 
     // Draw background based on type
     drawBackground(k, type, W, H, env);
+    // Backdrop only so far; the 3D landmark replaces it while it draws.
+    yieldSceneryTo3D(k, k.get().slice());
 
     // Landmark name — pushed down to make room for top HUD (36px band)
     k.add([

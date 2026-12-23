@@ -14,6 +14,7 @@ import {
 } from "../lib/draw.mjs";
 import { createJuice, MOTION_OK } from "../lib/juice.mjs";
 import { isDesktopPointer } from "../render-mode.mjs";
+import { yieldSceneryTo3D, backingFor3D } from "../three/active.mjs";
 
 export default function register(k, engine) {
   k.scene("hunting", (data) => {
@@ -230,6 +231,10 @@ export default function register(k, engine) {
       });
     }
 
+    // Sky, meadow, game and grass are backdrop (the animals carry no hit
+    // areas); the 3D meadow replaces them while it draws.
+    yieldSceneryTo3D(k, k.get().slice());
+
     // ── Gun sight / crosshair reticle ──
     // Subtle sight that tracks mouse pointer on desktop or gently breathes at center
     const reticle = k.add([
@@ -296,6 +301,7 @@ export default function register(k, engine) {
     });
 
     // ── Title & HUD overlay ──
+    backingFor3D(k, { x: W / 2 - 170, y: 14, w: 340, h: 112, z: 51 });
     k.add([
       k.text("HUNTING", { size: 32 }),
       k.pos(W / 2, 40),
@@ -323,6 +329,8 @@ export default function register(k, engine) {
       k.z(52),
     ]);
 
+    backingFor3D(k, { x: 30, y: 226, w: W - 60, h: 68, z: 51, when: () => !!resultsObj.text });
+
     const instructObj = k.add([
       k.text("Choose how many rounds to spend:", { size: 14 }),
       k.pos(W / 2, 108),
@@ -335,9 +343,9 @@ export default function register(k, engine) {
     // `[1]` as an unclosed style tag (`[name]...[/name]`) and throws.
     // Matches landmark.js.
     const options = [
-      { label: "(1) Quick shot (5)", key: "1", ammo: 5 },
-      { label: "(2) Careful shot (10)", key: "2", ammo: 10 },
-      { label: "(3) Heavy volley (20)", key: "3", ammo: 20 },
+      { label: "(1) Quick (5)", key: "1", ammo: 5 },
+      { label: "(2) Careful (10)", key: "2", ammo: 10 },
+      { label: "(3) Volley (20)", key: "3", ammo: 20 },
       { label: "(0) Cancel", key: "0", ammo: 0 },
     ];
 

@@ -5,6 +5,7 @@ import { addTopHud, addBottomHud, addActionPill, updateHud, attachResizeRebuild,
 import { applyToneOverlay } from "../lib/tone.mjs";
 import { createJuice } from "../lib/juice.mjs";
 import { createHorrorFx } from "../lib/horror-fx.mjs";
+import { threeActive, yieldSceneryTo3D } from "../three/active.mjs";
 
 const MOTION_OK = !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 const isMotionOk = () => (window.__VFX_OPTS?.motionOk !== undefined ? Boolean(window.__VFX_OPTS.motionOk) : MOTION_OK);
@@ -207,7 +208,7 @@ export default function register(k, engine) {
     ];
 
     // Snapshot only the original scenic objects, before adding interactive UI.
-    const scenery = illustrated ? k.get().slice() : [];
+    const scenery = k.get().slice();
     // ── HUDs ──
     const hudState = { top: addTopHud(k, engine), bottom: addBottomHud(k, engine) };
     detachResize = attachResizeRebuild(k, engine, hudState);
@@ -265,12 +266,19 @@ export default function register(k, engine) {
     // Dust puffs kicked up behind the wheels while traveling.
     if (MOTION_OK) {
       loops.push(k.loop(0.4, () => {
-        if (paused || painting) return;
+        if (paused || painting || threeActive()) return;
         draw.spawnDustPuff(k, WAGON_X - 50 + Math.random() * 100, WAGON_Y + 44 + Math.random() * 5);
       }));
     }
 
-    const beforeWeather = illustrated ? new Set(k.get()) : null;
+    const beforeWeather = new Set(k.get());
+    // 3D can start while this screen is open and brings its own weather. Drops
+    // already falling stop updating then, so clear them or they hang in the air.
+    k.onUpdate(() => {
+      if (!weatherParticles.size || !threeActive()) return;
+      for (const p of weatherParticles) p.destroy?.();
+      weatherParticles.clear();
+    });
     // ── Weather FX ──
     // Kind and odds come from the segment's weatherBias (the same pair the 3D
     // layer feeds vfx.setWeather), not a mile threshold. The roll is seeded off
@@ -282,13 +290,13 @@ export default function register(k, engine) {
 
     if (weather === "rain" && MOTION_OK) {
       loops.push(k.loop(0.05, () => {
-        if (paused || painting) return;
+        if (paused || painting || threeActive()) return;
         const startY = -10;
         const speed = 5 + k.rand(0, 3);
         const drop = k.add([k.rect(1, 8), k.pos(Math.random() * 640, startY), k.color(96, 120, 180), k.opacity(0.6), k.z(40)]);
         weatherParticles.add(drop);
         drop.onUpdate(() => {
-          if (paused || painting) return;
+          if (paused || painting || threeActive()) return;
           drop.pos.y += speed; drop.pos.x -= 0.5;
           const t = k.clamp((drop.pos.y - startY) / (480 - startY), 0, 1);
           drop.opacity = 0.6 * (1 - k.easings.easeInQuad(t));
@@ -297,13 +305,13 @@ export default function register(k, engine) {
       }));
     } else if (weather === "snow" && MOTION_OK) {
       loops.push(k.loop(0.1, () => {
-        if (paused || painting) return;
+        if (paused || painting || threeActive()) return;
         const startY = -10;
         const speed = 1 + k.rand(0, 1);
         const flake = k.add([k.circle(2), k.pos(Math.random() * 640, startY), k.color(248, 248, 255), k.opacity(0.7), k.z(40)]);
         weatherParticles.add(flake);
         flake.onUpdate(() => {
-          if (paused || painting) return;
+          if (paused || painting || threeActive()) return;
           flake.pos.y += speed; flake.pos.x += Math.sin(k.time() * 3 + flake.pos.y * 0.1) * 0.5;
           const t = k.clamp((flake.pos.y - startY) / (480 - startY), 0, 1);
           flake.opacity = 0.7 * (1 - k.easings.easeInQuad(t));
@@ -312,13 +320,13 @@ export default function register(k, engine) {
       }));
     } else if (weather === "dust" && MOTION_OK) {
       loops.push(k.loop(0.08, () => {
-        if (paused || painting) return;
+        if (paused || painting || threeActive()) return;
         const startX = 660;
         const speed = 2 + k.rand(0, 2);
         const p = k.add([k.circle(2), k.pos(startX, 250 + Math.random() * 200), k.color(...draw.PALETTE.dirtLight), k.opacity(0.4), k.z(40)]);
         weatherParticles.add(p);
         p.onUpdate(() => {
-          if (paused || painting) return;
+          if (paused || painting || threeActive()) return;
           p.pos.x -= speed; p.pos.y += Math.sin(k.time() * 2) * 0.3;
           const t = k.clamp((startX - p.pos.x) / (startX + 20), 0, 1);
           p.opacity = 0.4 * (1 - k.easings.easeInQuad(t));
@@ -383,7 +391,7 @@ export default function register(k, engine) {
         const pulsePhase = rng() * Math.PI * 2;
 
         p.onUpdate(() => {
-          if (paused || painting) return;
+          if (paused || painting || threeActive()) return;
           const t = k.time();
 
           if (isHighTone) {
@@ -416,8 +424,11 @@ export default function register(k, engine) {
       }
     }
 
+    scenery.push(...k.get().filter(o => !beforeWeather.has(o)));
+    // The 3D world, when it is drawing, replaces the drawn scenery outright;
+    // the HUD and levers stay. It hands the scenery back if it stops.
+    if (!illustrated) yieldSceneryTo3D(k, scenery);
     if (illustrated) {
-      scenery.push(...k.get().filter(o => !beforeWeather.has(o)));
       const visible = scenery.filter(o => !o.hidden);
       const fallback = (error) => {
         if (departed) return;
@@ -540,7 +551,12 @@ export default function register(k, engine) {
     // Bottom-left: (H) Hunt. Bottom-right: (P) Pause, with (M) Sound/Muted
     // stacked cleanly above it — all clear of the floating text column
     // (x=120..520) and bottom party panel (y=440..480).
-    const goHunt = () => { engine.track('hunt_started'); engine.startHunt(); };
+    const goHunt = () => {
+      if (engine._pendingHuntOnTravel) return; // already waiting for this day to load
+      engine.track('hunt_started');
+      engine.startHunt();
+      if (engine._pendingHuntOnTravel) showFloatingText("You'll hunt at the next chance.");
+    };
     addActionPill(k, {
       x: 8, y: 404, w: 92, h: 26,
       label: "(H) Hunt",
@@ -836,7 +852,12 @@ export default function register(k, engine) {
         k.destroyAll("pauseTag");
         pauseOverlay?.destroy();
         pauseOverlay = null;
-        engine.queueAdvance();
+        // A hunt asked for before the pause goes first. If its day is still
+        // loading, startHunt() keeps the request and the engine opens it then.
+        // This scene still hears keys for a moment after a river or event has
+        // taken over: leave the request alone, or it is spent for nothing.
+        if (engine.state === "TRAVEL" && engine.consumePendingHunt?.()) engine.startHunt();
+        if (engine.state !== "HUNTING") engine.queueAdvance();
       }
     }
     addActionPill(k, {

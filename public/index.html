@@ -71,6 +71,16 @@
       image-rendering: crisp-edges;
       box-shadow: 0 20px 50px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(255, 255, 255, 0.05);
       border-radius: 4px;
+      /* Above the 3D world canvas (#three-canvas, z-index 0) so the game's
+         controls and text composite over it. */
+      position: relative;
+      z-index: 1;
+    }
+    /* The 3D world fills the window; a framed 4:3 card floating on it reads as
+       a pasted-on panel. */
+    body.three-on canvas:not(#three-canvas) {
+      box-shadow: none;
+      border-radius: 0;
     }
     #three-canvas {
       box-shadow: none !important;

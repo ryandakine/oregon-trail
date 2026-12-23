@@ -2,6 +2,7 @@ import { drawSky, drawMountains, drawHills, drawGround, PALETTE, segmentColor, d
 import { segmentForMiles } from "../lib/segments.mjs";
 import { isAssetReady } from "../lib/assets.mjs";
 import { createJuice } from "../lib/juice.mjs";
+import { yieldSceneryTo3D } from "../three/active.mjs";
 
 export default function register(k, engine) {
   k.scene("arrival", (data) => {
@@ -133,6 +134,9 @@ export default function register(k, engine) {
       k.add([k.rect(20, 2), k.pos(fx, cabinBaseY - 4), k.color(...PALETTE.wood)]);
     }
     }
+
+    // Backdrop only so far; the 3D Oregon City replaces it while it draws.
+    yieldSceneryTo3D(k, k.get().slice());
 
     // 6. Title Header
     k.add([

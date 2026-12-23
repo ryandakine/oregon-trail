@@ -1,4 +1,5 @@
 import { seededRng } from "../lib/draw.mjs";
+import { threeActive, yieldSceneryTo3D, backingFor3D } from "../three/active.mjs";
 
 function hashSeed(str) {
   let h = 0;
@@ -35,6 +36,10 @@ export default function register(k, engine) {
       k.add([k.rect(W, vh), k.pos(0, 0), k.color(0, 0, 0), k.opacity(op)]);
       k.add([k.rect(W, vh), k.pos(0, H - vh), k.color(0, 0, 0), k.opacity(op)]);
     }
+
+    // The night ground and vignette are backdrop; the headstone carries the
+    // inscription, so it stays as the card over the 3D graveside.
+    yieldSceneryTo3D(k, k.get().slice());
 
     // Tombstone
     const stoneW = 120;
@@ -131,20 +136,31 @@ export default function register(k, engine) {
       k.color(50, 50, 50),
     ]);
 
-    // Cause of death
+    // Cause of death — hangs down from under the date. A cause can be a whole
+    // event title, so long ones get smaller, then lose words, to stay on the stone.
+    const causeTop = stoneY + 115;
+    const fitCause = (text, size) =>
+      k.formatText({ text, size, width: stoneW - 8, align: "center" }).height <= stoneY + stoneH - causeTop;
+    let causeText = `Died of ${cause}`;
+    const causeSize = fitCause(causeText, 13) ? 13 : 10;
+    while (!fitCause(causeText, causeSize) && causeText.includes(" ")) {
+      causeText = `${causeText.slice(0, causeText.lastIndexOf(" "))}...`;
+    }
     k.add([
-      k.text(`Died of ${cause}`, { size: 14 }),
-      k.pos(W / 2, stoneY + 130),
-      k.anchor("center"),
+      k.text(causeText, { size: causeSize, width: stoneW - 8, align: "center" }),
+      k.pos(W / 2, causeTop),
+      k.anchor("top"),
       k.color(50, 50, 50),
+      "causeOfDeath",
     ]);
 
     // Header text
+    backingFor3D(k, { x: W / 2 - 120, y: 30, w: 240, h: 40 });
     k.add([
       k.text("REST IN PEACE", { size: 24 }),
       k.pos(W / 2, 50),
       k.anchor("center"),
-      k.color(178, 34, 34),
+      k.color(...(threeActive() ? [240, 110, 100] : [178, 34, 34])),
     ]);
 
     // Epitaph area — typewriter effect

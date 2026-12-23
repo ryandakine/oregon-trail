@@ -6,6 +6,7 @@ const STATIC_ASSETS = [
   '/main.js',
   '/render-mode.mjs',
   '/lib/assets.mjs',
+  '/three/active.mjs', // tiny, no three.js: every world scene imports it, 2D included
   '/vendor/kaplay.mjs',
   '/html2canvas.min.js',
   '/manifest.json',
@@ -103,7 +104,11 @@ self.addEventListener('fetch', (e) => {
       // 'no-cache' revalidates with the host, for the same reason as fresh().
       const live = e.request.mode === 'navigate' ? fetch(e.request) : fetch(e.request, { cache: 'no-cache' });
       return live.then((response) => {
-        if (response.ok) {
+        // The host answers a missing file with the home page and a 200. Caching
+        // that under a script's or model's name would break it for the whole
+        // life of this cache, so web pages are kept only for page visits.
+        const isPage = (response.headers.get('content-type') || '').includes('text/html');
+        if (response.ok && (!isPage || e.request.mode === 'navigate')) {
           const clone = response.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(e.request, clone));
         }

@@ -276,18 +276,68 @@ export function createWagon({ textures, outline = true } = {}) {
   }
 
   let rollPhase = 0;
+  let modelBody = null; // set once an authored model has been adopted
   function pose(phase) {
     for (const { node, r } of wheels) node.rotation.z = -phase / r;
     // Body rock: small, derived from wheel phase so it freezes deterministically.
     const rock = Math.sin(phase * 1.7) * 0.008 + Math.sin(phase * 0.9) * 0.006;
+    if (modelBody) { modelBody.rotation.x = rock; return; }
     bed.rotation.x = rock;
     bonnet.rotation.x = rock * 1.4;
     bonnet.position.y = 1.95 + Math.sin(phase * 1.3) * 0.012;
   }
 
+  // Swap an authored model in for the primitives. Contract (scripts/blender/wagon.py):
+  // same layout as above (long axis X, tongue toward -X, ground at y=0), four
+  // nodes named wheel_* with their origin on the hub and their axle along
+  // local Z, and one node named `body` holding everything that rocks. Motion
+  // stays a pure function of distance: the model carries no clips. Throws
+  // before touching the scene if the model does not meet the contract, so a
+  // bad file leaves the procedural wagon exactly as it was.
+  function adoptModel(root) {
+    const body = root.getObjectByName('body');
+    // Exact names: a wheel with several materials loads as a group whose child
+    // meshes are called wheel_rl_1, wheel_rl_2 and so on.
+    const found = ['wheel_rl', 'wheel_rr', 'wheel_fl', 'wheel_fr'].map((n) => root.getObjectByName(n)).filter(Boolean);
+    if (!body || found.length !== 4) throw new Error('wagon model needs a `body` node and four `wheel_*` nodes');
+    const box = new THREE.Box3();
+    const size = new THREE.Vector3();
+    const next = found.map((node) => ({ node, r: box.setFromObject(node).getSize(size).y / 2 }));
+    if (next.some((w) => !(w.r > 0))) throw new Error('wagon model has a wheel with no size');
+    if (!(box.setFromObject(body).getSize(size).length() > 0)) throw new Error('wagon model has an empty `body`');
+    // Collect first: outlined() adds a hull child, and traversing while adding
+    // would walk into that hull and overwrite its ink material.
+    const meshes = [];
+    root.traverse((o) => { if (o.isMesh) meshes.push(o); });
+    const restyle = (src, hasUv) => {
+      const name = src.name || '';
+      if (name.startsWith('canvas')) return clothMat;
+      if (name.startsWith('plank') && hasUv) return woodMat;
+      if (name.startsWith('iron')) return toon(C.iron, { emissive: C.ironGlint, emissiveIntensity: 0.9 });
+      return toon(src.color ? src.color.getHex() : C.wood, { side: src.side });
+    };
+    for (const o of meshes) {
+      const hasUv = !!o.geometry.attributes.uv;
+      const src = [].concat(o.material);
+      o.material = Array.isArray(o.material) ? src.map((m) => restyle(m, hasUv)) : restyle(o.material, hasUv);
+      shadowed(o);
+      // Ink the plank masses only; the cloth is double-sided, and a hull
+      // around an open shell shows through from the inside.
+      if (outline && src.every((m) => (m.name || '').startsWith('plank'))) outlined(o);
+    }
+    for (const child of group.children) if (child !== lantern) child.visible = false;
+    group.add(root);
+    wheels.length = 0;
+    wheels.push(...next);
+    modelBody = body;
+    pose(rollPhase);
+  }
+
   return {
     group,
     lantern,
+    adoptModel,
+    get model() { return modelBody ? 'glb' : 'procedural'; },
     // speed in world-units/sec; phase advances by distance so wheels never slide.
     update(dt, speed) { rollPhase += speed * dt; pose(rollPhase); },
     setPhase(p) { rollPhase = p; pose(p); },

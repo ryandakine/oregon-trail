@@ -3,6 +3,7 @@
 
 import { PALETTE } from "./draw.mjs";
 import { createHorrorFx } from "./horror-fx.mjs";
+import { yieldSceneryTo3D } from "../three/active.mjs";
 
 const MOTION_OK = !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
@@ -12,6 +13,7 @@ export function applyToneOverlay(k, tone) {
   // overlay inherits the signature, and low/medium clear a slot a previous
   // run may have installed. No-ops when the shader failed to load.
   createHorrorFx(k).setTier(tone);
+  const before = new Set(k.get());
 
   if (tone === "low") {
     k.add([k.rect(640, 480), k.pos(0, 0), k.color(255, 240, 200), k.opacity(0.08), k.z(45), k.fixed()]);
@@ -45,4 +47,8 @@ export function applyToneOverlay(k, tone) {
       k.add([k.rect(640, 1), k.pos(0, y), k.color(0, 0, 0), k.opacity(0.05), k.z(48), k.fixed()]);
     }
   }
+  // These tints cover only the 4:3 game frame. Over the full-window 3D world
+  // they show as a pale box, and 3D grades its own picture per tone tier, so
+  // they step aside while it is drawing.
+  yieldSceneryTo3D(k, k.get().filter((o) => !before.has(o)));
 }

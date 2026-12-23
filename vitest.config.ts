@@ -5,6 +5,9 @@ import { defineConfig } from "vitest/config";
 // --project worker or --project frontend.
 export default defineConfig({
   test: {
+    // Files at once. Vitest reads this limit here only; inside a project it is
+    // ignored.
+    poolOptions: { forks: { minForks: 1, maxForks: 3 } },
     projects: [
       {
         test: {
@@ -20,11 +23,12 @@ export default defineConfig({
           // 5s is too tight for scene smokes that wait for typewriters etc.
           testTimeout: 30000,
           hookTimeout: 30000,
-          // Tests share a browser via ref-counting in harness.ts. Running
-          // in-parallel over one browser is fine; across many workers it's
-          // redundant (each worker launches its own chromium).
+          // Each file starts its own server (free port) and its own chromium,
+          // so files are independent and can overlap. Not on CI: it draws 3D on
+          // the CPU of a small machine, where a second browser starves the tests
+          // that time a fade.
           pool: "forks",
-          poolOptions: { forks: { singleFork: true } },
+          poolOptions: { forks: { singleFork: Boolean(process.env.CI) } },
         },
       },
     ],

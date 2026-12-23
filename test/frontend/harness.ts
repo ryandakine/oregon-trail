@@ -51,7 +51,18 @@ export type Harness = {
   stop: () => Promise<void>;
 };
 
-export async function startHarness(): Promise<Harness> {
+// 3D suites draw in software on CI, where cost follows pixel count. Small, but
+// still wider than the game's 4:3 so the bars at the sides are in play.
+export const SMALL_3D_WINDOW = { width: 800, height: 480 };
+
+// 3D suites use the machine's real graphics card, which is several times faster
+// and is what players have. CI has none and draws in software; so does any
+// machine run with OT_GPU=0.
+export const GPU_ARGS = process.env.CI || process.env.OT_GPU === "0"
+  ? undefined
+  : ["--enable-gpu", "--use-angle=gl", "--ignore-gpu-blocklist"];
+
+export async function startHarness(opts: { args?: string[]; blockServiceWorkers?: boolean } = {}): Promise<Harness> {
   // 1. Server — inline like the working debug test. No fancy wrappers.
   const server: Server = createServer((req, res) => {
     handler(req, res, { public: PUBLIC_DIR } as never);
@@ -61,8 +72,13 @@ export async function startHarness(): Promise<Harness> {
   const url = `http://127.0.0.1:${port}`;
 
   // 2. Browser — fresh per harness. No caching (caused hangs in vitest).
-  const browser: Browser = await chromium.launch({ headless: true });
-  const page = await browser.newPage();
+  const browser: Browser = await chromium.launch({ headless: true, args: opts.args });
+  // blockServiceWorkers: once the game's service worker claims the page it
+  // fetches on its own, out of reach of page.route(), so a test that blocks or
+  // swaps a request has to keep the worker out to be deterministic.
+  const page = opts.blockServiceWorkers
+    ? await (await browser.newContext({ serviceWorkers: "block" })).newPage()
+    : await browser.newPage();
 
   // 3. Error capture via Node-side listeners (page.on). Page-side
   //    window.onerror doesn't catch kaplay's styled-text throws because
@@ -149,7 +165,14 @@ export async function startHarness(): Promise<Harness> {
   const goScene = async (name: string, data?: unknown) => {
     await page.evaluate(
       ([n, d]) => {
-        (window as unknown as { k: { go: (n: string, d?: unknown) => void } }).k.go(n as string, d);
+        // Kaplay switches at the end of a frame, so resolve when the old scene is
+        // left. The new one may move straight on (a resolved Long Night does).
+        const { k } = window as unknown as { k: { go(n: string, d?: unknown): void; onSceneLeave(f: () => void): void } };
+        return new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error(`scene "${n}" never opened`)), 10000);
+          k.onSceneLeave(() => { clearTimeout(timer); resolve(); });
+          k.go(n as string, d);
+        });
       },
       [name, data ?? null] as [string, unknown],
     );
