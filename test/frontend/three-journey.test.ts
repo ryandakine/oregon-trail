@@ -80,6 +80,9 @@ describe("3D journey", () => {
       await on("RIVER");
       // Leave and come back: a saved game must reopen at the river, in 3D.
       await boot();
+      // 3D can be ready a moment before the title screen is there to hear the key.
+      await page.waitForFunction(() => (window.k as unknown as { getSceneName(): string }).getSceneName() === "title", null, { timeout: 15000 });
+      await page.waitForTimeout(200);
       await page.keyboard.press("r");
       await on("RIVER");
       await click(130, 436); // Ford

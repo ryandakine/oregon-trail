@@ -60,13 +60,18 @@ const OPTIONAL_ASSETS = [
   // that never trigger 3D never pay the ~1.3 MB download cost.
 ];
 
+// Skip the browser's own HTTP cache. /lib/* was once served as immutable for a
+// year, so a plain fetch here can refill this cache with modules older than the
+// scenes that import them, and the game then stops at a blank screen.
+const fresh = (path) => new Request(path, { cache: 'reload' });
+
 self.addEventListener('install', (e) => {
   e.waitUntil(
     caches.open(CACHE_NAME)
       .then(async (cache) => {
-        await cache.addAll(STATIC_ASSETS);
+        await cache.addAll(STATIC_ASSETS.map(fresh));
         // Optional assets may 404 between commit landings; allSettled tolerates it.
-        await Promise.allSettled(OPTIONAL_ASSETS.map((a) => cache.add(a)));
+        await Promise.allSettled(OPTIONAL_ASSETS.map((a) => cache.add(fresh(a))));
       })
       .then(() => self.skipWaiting())
   );
@@ -96,7 +101,9 @@ self.addEventListener('fetch', (e) => {
   e.respondWith(
     caches.match(e.request).then((cached) => {
       if (cached) return cached;
-      return fetch(e.request).then((response) => {
+      // 'no-cache' revalidates with the host, for the same reason as fresh().
+      const live = e.request.mode === 'navigate' ? fetch(e.request) : fetch(e.request, { cache: 'no-cache' });
+      return live.then((response) => {
         // The host answers a missing file with the home page and a 200. Caching
         // that under a script's or model's name would break it for the whole
         // life of this cache, so web pages are kept only for page visits.
