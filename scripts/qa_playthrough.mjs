@@ -133,7 +133,7 @@ async function main() {
 
     async function pressCanvasKey(key) {
       await page.evaluate((k) => {
-        const canvas = document.querySelector('canvas');
+        const canvas = document.querySelector('canvas:not(#painted-trail)');
         if (canvas) {
           canvas.focus();
           const isDigit = /^[0-9]$/.test(k);

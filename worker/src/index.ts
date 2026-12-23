@@ -47,7 +47,7 @@ export interface Env {
   PAID_PER_IP_DAY_CAP?: string;      // per-IP daily paid-call volume cap (default 60)
   // AI-liveness canary alerting (see scheduled() + runCanary). Optional: if
   // unset the canary logs instead of paging. Set via `wrangler secret put`.
-  TELEGRAM_BOT_TOKEN?: string;       // @osi_dispatch_bot
+  TELEGRAM_BOT_TOKEN?: string;       // Hermes bot; set via `wrangler secret put`
   TELEGRAM_CHAT_ID?: string;
   // Dual LLM additions:
   AI?: { run(model: string, inputs: Record<string, unknown>): Promise<any> };
