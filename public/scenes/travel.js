@@ -272,6 +272,13 @@ export default function register(k, engine) {
     }
 
     const beforeWeather = new Set(k.get());
+    // 3D can start while this screen is open and brings its own weather. Drops
+    // already falling stop updating then, so clear them or they hang in the air.
+    k.onUpdate(() => {
+      if (!weatherParticles.size || !threeActive()) return;
+      for (const p of weatherParticles) p.destroy?.();
+      weatherParticles.clear();
+    });
     // ── Weather FX ──
     // Kind and odds come from the segment's weatherBias (the same pair the 3D
     // layer feeds vfx.setWeather), not a mile threshold. The roll is seeded off
@@ -686,7 +693,6 @@ export default function register(k, engine) {
       for (const p of pioneers) p.walking = !paused;
       for (const o of oxen) o.walking = !paused;
       wagon.wheels.setSpeed(!paused && MOTION_OK ? 1 : 0);
-      window.__three?.setMoving?.(!paused);
       if (paused) {
         engine.pauseAdvance();
         pauseOverlay = k.add([k.rect(640, 480), k.pos(0, 0), k.color(0, 0, 0), k.opacity(0.7), k.z(100)]);
@@ -846,7 +852,12 @@ export default function register(k, engine) {
         k.destroyAll("pauseTag");
         pauseOverlay?.destroy();
         pauseOverlay = null;
-        engine.queueAdvance();
+        // A hunt asked for before the pause goes first. If its day is still
+        // loading, startHunt() keeps the request and the engine opens it then.
+        // This scene still hears keys for a moment after a river or event has
+        // taken over: leave the request alone, or it is spent for nothing.
+        if (engine.state === "TRAVEL" && engine.consumePendingHunt?.()) engine.startHunt();
+        if (engine.state !== "HUNTING") engine.queueAdvance();
       }
     }
     addActionPill(k, {

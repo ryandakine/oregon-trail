@@ -15,6 +15,10 @@ import type { Route } from "playwright";
 import { startHarness, GPU_ARGS, SMALL_3D_WINDOW, type Harness } from "./harness";
 import * as riverFx from "./fixtures/river";
 import * as landmarkFx from "./fixtures/landmark";
+// @ts-expect-error browser module without types
+import { seededRng, seedFrom } from "../../public/lib/draw.mjs";
+// @ts-expect-error browser module without types
+import { segmentForMiles } from "../../public/lib/segments.mjs";
 
 type Three = {
   ready: boolean;
@@ -280,6 +284,40 @@ describe("3D mode is playable", () => {
     await h.page.keyboard.press("p");
     await h.page.waitForTimeout(500);
     expect(await scroll()).toBeGreaterThan(b);
+  });
+
+  it("travel: 3D that finishes loading while the player is paused does not start the wagon", async () => {
+    await enter("travel", "TRAVEL", null);
+    await h.page.keyboard.press("p");
+    await h.page.waitForTimeout(200);
+    // A freshly built world starts with the wagon rolling and never heard the pause;
+    // then comes the same call it makes for the screen already open.
+    await h.page.evaluate(() => { (window as unknown as { __three: { setMoving(m: boolean): void } }).__three.setMoving(true); for (const fn of window.engine.listeners.stateChange.slice(-1)) fn({ to: "TRAVEL" }); });
+    const scroll = () => h.page.evaluate(() => (window as unknown as { __three: Three }).__three.scrollZ);
+    const a = await scroll();
+    await h.page.waitForTimeout(400);
+    expect(await scroll()).toBe(a);
+    await h.page.keyboard.press("p");
+  });
+
+  it("travel: drawn rain already falling is cleared when 3D starts on that screen", async () => {
+    // A mile whose seeded roll gives moving weather, found with the game's own modules.
+    let miles = 0;
+    for (let m = 1; m < 1764 && !miles; m++) {
+      const s = segmentForMiles(m);
+      if (s.weatherBias.kind !== "none" && seededRng(seedFrom(m, s.index))() < s.weatherBias.intensity) miles = m;
+    }
+    expect(miles).toBeGreaterThan(0);
+    await h.page.evaluate(() => (window as unknown as { __three: { hide(): void } }).__three.hide());
+    await h.seedEngine({ profession: "farmer", tone: "low", signedStateOverrides: { position: { miles_traveled: miles } } });
+    await h.page.evaluate(() => (window.k as unknown as { go(s: string): void }).go("travel"));
+    const particles = () => h.page.evaluate(() =>
+      (window.k as unknown as { get(t: string): Array<{ z: number; hidden: boolean }> }).get("*").filter((o) => o.z === 40 && !o.hidden).length);
+    await h.page.waitForTimeout(1200);
+    expect(await particles()).toBeGreaterThan(3);
+    await h.page.evaluate(() => (window as unknown as { __three: { show(): void } }).__three.show());
+    await h.page.waitForTimeout(300);
+    expect(await particles()).toBe(0);
   });
 
   // LAST: this kills the 3D layer for the rest of the page load.

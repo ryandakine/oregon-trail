@@ -1121,7 +1121,9 @@ export function initThree(engine) {
         || engine.tone
         || 'medium';
     };
+    let shown = null; // the screen the world is dressed for
     const applyState = (to, data) => {
+      shown = to;
       if (killed) return; // 3D gave up: no terrain, models or audio for a dead canvas
       if (!WORLD_STATES.has(to)) { api.hide(); return; }
       setGrade(toneTier());
@@ -1130,8 +1132,10 @@ export function initThree(engine) {
       applyArc(engine.milesTraveled);
       switch (to) {
         case 'TRAVEL':
-          api.setMoving(true);
           preset('travel');
+          // After the preset, which restarts the wagon when it leaves a halted
+          // screen. 3D can also finish loading while the player is paused.
+          api.setMoving(!engine._advancePaused);
           break;
         case 'RIVER': {
           const r = data || engine.currentRiver || {};
@@ -1178,6 +1182,7 @@ export function initThree(engine) {
       api.show();
     };
     engine.on('stateChange', ({ to, data }) => applyState(to, data));
+    engine.on('advancePaused', ({ paused }) => { if (shown === 'TRAVEL') api.setMoving(!paused); });
     // The bundle loads after boot, so a resumed game can already be standing
     // at a river or fort: pick up the current screen instead of waiting for
     // the next transition.

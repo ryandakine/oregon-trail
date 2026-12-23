@@ -842,8 +842,9 @@ class GameEngine {
       this._advancing = false;
       // A hunt asked for while this day was loading. If the day brought no stop
       // the wagon is still on the trail, so hunt now; otherwise the travel scene
-      // opens it on the way back.
-      if (this.state === 'TRAVEL' && this.consumePendingHunt()) this.startHunt();
+      // opens it on the way back. A pause outranks it: the travel scene opens the
+      // hunt on resume.
+      if (this.state === 'TRAVEL' && !this._advancePaused && this.consumePendingHunt()) this.startHunt();
     }
   }
 
@@ -1300,10 +1301,12 @@ class GameEngine {
     // A dwell in flight must die with the pause, or the wagon keeps ticking
     // behind the pause overlay / hunting scene.
     this.cancelQueuedAdvance();
+    this.emit('advancePaused', { paused: true });
   }
 
   resumeAdvance() {
     this._advancePaused = false;
+    this.emit('advancePaused', { paused: false });
   }
 
   restart() {

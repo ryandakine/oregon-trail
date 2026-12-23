@@ -143,6 +143,75 @@ describe("agency + virality features", () => {
     expect((await huntDuringDay({ trigger: null, fail: true })).after).toBe("HUNTING");
   });
 
+  it("T-hunt-loading-paused: a pause outranks the waiting hunt, which opens on resume", async () => {
+    await h.page.evaluate(() => {
+      const e = window.engine;
+      e.pauseAdvance();
+      e._pendingHuntOnTravel = false;
+    });
+    await h.seedEngine({ profession: "farmer", supplies: { ammo: 20 } });
+    await h.page.evaluate(() => {
+      const e = window.engine;
+      e.currentEvent = null;
+      e.api = () => new Promise((resolve) => { window.__day = { resolve }; });
+      e.transition("TRAVEL");
+    });
+    await h.page.waitForFunction(() => window.engine._advancing === true, null, { timeout: 10000 });
+    await h.page.keyboard.press("h");
+    await h.page.waitForTimeout(100);
+    await h.page.keyboard.press("p");
+    await h.page.waitForTimeout(100);
+    await h.page.evaluate(() => {
+      const e = window.engine;
+      window.__day.resolve({ signed_state: e.signedState, trigger: null, trigger_data: {}, summaries: [], days_advanced: 1 });
+    });
+    await h.page.waitForTimeout(300);
+    const paused = await h.page.evaluate(() => ({
+      state: window.engine.state,
+      waiting: window.engine._pendingHuntOnTravel,
+      overlay: window.k.get("pauseTag").length > 0,
+    }));
+    expect(paused).toEqual({ state: "TRAVEL", waiting: true, overlay: true });
+    await h.page.keyboard.press("p");
+    // At once, not after another day of travel.
+    await h.page.waitForFunction(() => window.engine.state === "HUNTING", null, { timeout: 1000 });
+    expect(await h.page.evaluate(() => window.engine._advanceTimer)).toBeNull();
+  });
+
+  it("T-hunt-loading-resume-race: resuming in the instant a river arrives keeps the hunt", async () => {
+    await h.page.evaluate(() => {
+      const e = window.engine;
+      e.pauseAdvance();
+      e._pendingHuntOnTravel = false;
+    });
+    await h.seedEngine({ profession: "farmer", supplies: { ammo: 20 } });
+    await h.page.evaluate(() => {
+      const e = window.engine;
+      e.currentEvent = null;
+      e.api = () => new Promise((resolve) => { window.__day = { resolve }; });
+      e.transition("TRAVEL");
+    });
+    await h.page.waitForFunction(() => window.engine._advancing === true, null, { timeout: 10000 });
+    await h.page.keyboard.press("h");
+    await h.page.waitForTimeout(100);
+    await h.page.keyboard.press("p");
+    await h.page.waitForTimeout(100);
+    const after = await h.page.evaluate(async () => {
+      const e = window.engine;
+      let resumed = false;
+      const seen = ({ paused }: { paused: boolean }) => { if (!paused) resumed = true; };
+      e.on("advancePaused", seen);
+      // Both land between two frames: the key is handled on the next one, when the
+      // river has been announced but the travel scene is not gone yet.
+      (window.k as unknown as { canvas: HTMLCanvasElement }).canvas.dispatchEvent(new KeyboardEvent("keydown", { key: "p", code: "KeyP", bubbles: true }));
+      window.__day.resolve({ signed_state: e.signedState, trigger: "river", trigger_data: {}, summaries: [], days_advanced: 1 });
+      await new Promise((r) => setTimeout(r, 200));
+      e.off("advancePaused", seen);
+      return { state: e.state, resumed, waiting: e._pendingHuntOnTravel };
+    });
+    expect(after).toEqual({ state: "RIVER", resumed: true, waiting: true });
+  });
+
   it("T-hunt-loading-restart: a waiting hunt does not carry into a new game", async () => {
     await huntDuringDay({ trigger: "wipe" });
     const pending = await h.page.evaluate(() => {
