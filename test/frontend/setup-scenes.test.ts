@@ -86,10 +86,7 @@ describe("setup-phase scenes", () => {
     expect(s.kaplayErrors).toEqual([]);
   });
 
-  it("T-title-4: render-mode toggle renders and reflects ot_render_mode", async () => {
-    // Desktop (headless chromium is not touch-only) → the [ V ] toggle shows.
-    // Seed "2d" so the line reads "3D World: Off".
-    await h.page.evaluate(() => localStorage.setItem("ot_render_mode", "2d"));
+  it("T-title-4: there is no 3D toggle — 3D is the game, 2D only the hidden backup", async () => {
     await h.goScene("title");
     const s = await h.readStats();
     expect(s.pageErrors).toEqual([]);
@@ -98,8 +95,12 @@ describe("setup-phase scenes", () => {
       const line = window.k.get().find((o) => typeof o.text === "string" && o.text.includes("3D World"));
       return line?.text ?? null;
     });
-    expect(toggleText).toContain("3D World");
-    expect(toggleText).toContain("Off");
+    expect(toggleText).toBeNull();
+    // Its key is unbound too: V used to store a mode and reload the page.
+    await h.page.evaluate(() => { (window as unknown as { __stayed: boolean }).__stayed = true; });
+    await h.page.keyboard.press("v");
+    await h.page.waitForTimeout(500);
+    expect(await h.page.evaluate(() => (window as unknown as { __stayed?: boolean }).__stayed)).toBe(true);
   });
 
   it("T-title-5: title night fallback paints without neon Daily (WS4)", async () => {

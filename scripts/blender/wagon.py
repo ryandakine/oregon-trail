@@ -7,14 +7,19 @@
 #   - Blender X = wagon length, tongue toward -X. Blender Z = up, ground at 0.
 #     (glTF export turns Z-up into Y-up; Blender Y becomes glTF -Z.)
 #   - Rear wheels at x=+1.25 (radius 0.72), front at x=-1.25 (radius 0.55),
-#     track +-1.02. Bed top near z=1.8. Yoke crossbar near x=-3.55.
+#     track +-1.02. Bed top near z=1.8. The ox team's pole hitches on
+#     at x=-1.95, z=0.6; the yoke is the team's too.
 #   - Objects: `body` (everything that rocks) and wheel_rl / wheel_rr /
 #     wheel_fl / wheel_fr, each with its origin on the hub, axle along Y.
 #   - Material names choose the game's own toon materials: canvas*, plank*
 #     (needs UVs), iron*; anything else keeps its flat base colour.
-#   - No animation, no textures, no compression.
+#   - No animation, no textures, no compression. Only canvas* and plank* keep
+#     their UVs: slim() drops the rest and the vertices they had split in two.
 
+import json
 import math
+import os
+import struct
 import sys
 
 import bpy
@@ -175,7 +180,7 @@ def body():
     FLOOR = 0.98
     L = 3.4
 
-    # Running gear: axles, bolsters, reach, hounds, tongue, yoke.
+    # Running gear: axles, bolsters, reach, hounds, tongue socket.
     for x, r in ((1.25, 0.72), (-1.25, 0.55)):
         p.box((x, 0, r), (0.13, 2.02, 0.13), "wood_dark")
         p.box((x, 0, (r + 0.07 + FLOOR - 0.05) / 2), (0.2, 1.5, FLOOR - 0.05 - (r + 0.07)), "plank")
@@ -186,15 +191,11 @@ def body():
     p.box((0, 0, 0.635), (2.56, 0.11, 0.09), "wood_dark", rot_y(-slope))  # reach
     for sy in (-1, 1):  # hounds: brace the front axle to the tongue
         p.box((-1.62, sy * 0.24, 0.57), (0.86, 0.06, 0.07), "wood_dark", rot_z(sy * 0.42))
-    p.box((-2.72, 0, 0.66), (2.9, 0.1, 0.09), "wood_light", rot_y(0.07))  # tongue
+    # The tongue itself is hinged, so it belongs to the ox team (`pole` in ox.glb).
+    p.box((-1.62, 0, 0.6), (0.72, 0.12, 0.1), "wood_dark")  # tongue socket, hitch at x=-1.95
     p.box((-1.9, 0, 0.6), (0.1, 1.3, 0.08), "wood_dark")  # doubletree
     for sy in (-1, 1):
         p.box((-2.02, sy * 0.36, 0.6), (0.07, 0.56, 0.06), "wood_light")  # singletrees
-    p.box((-3.55, 0, 0.93), (0.13, 1.74, 0.11), "wood_dark")  # yoke beam
-    for sy in (-1, 1):  # ox bows under the yoke
-        bow = [Vector((-3.55, sy * 0.43 + 0.17 * math.cos(a), 0.9 - 0.3 * math.sin(a))) for a in [math.pi * k / 8 for k in range(9)]]
-        p.tube(bow, 0.022, "wood_light")
-    p.tube([Vector((-3.55, 0, 0.88)), Vector((-3.6, 0, 0.74)), Vector((-3.75, 0, 0.72))], 0.018, "iron")  # yoke ring chain
 
     # Bed: plank floor, three flared side boards per side, end gates, ribs.
     p.box((0, 0, FLOOR), (L, 1.58, 0.06), "plank")
@@ -292,6 +293,49 @@ def body():
     return p
 
 
+def slim(path):
+    """Drop what the game never reads, exactly: UVs on untextured parts, then the
+    vertices that differed only by UV. Every remaining number is left as it was."""
+    blob = open(path, "rb").read()
+    n = struct.unpack("<I", blob[12:16])[0]
+    doc, data = json.loads(blob[20:20 + n]), blob[28 + n:]
+    size = {"POSITION": 12, "NORMAL": 12, "TEXCOORD_0": 8}
+
+    def rows(i, width):
+        a = doc["accessors"][i]
+        at = doc["bufferViews"][a["bufferView"]]["byteOffset"] + a.get("byteOffset", 0)
+        return [data[at + k * width:at + (k + 1) * width] for k in range(a["count"])]
+
+    accessors, views, out = [], [], bytearray()
+
+    def store(old, items, target):
+        out.extend(b"\0" * (-len(out) % 4))
+        views.append({"buffer": 0, "byteOffset": len(out), "byteLength": sum(map(len, items)), "target": target})
+        out.extend(b"".join(items))
+        accessors.append({**doc["accessors"][old], "bufferView": len(views) - 1, "count": len(items)})
+        return len(accessors) - 1
+
+    for mesh in doc["meshes"]:
+        for prim in mesh["primitives"]:
+            keep = dict(prim["attributes"])
+            if not doc["materials"][prim["material"]]["name"].startswith(("canvas", "plank")):
+                keep.pop("TEXCOORD_0", None)
+            index = doc["accessors"][prim["indices"]]
+            assert index["componentType"] == 5123, "expected 16-bit indices"
+            seen, remap = {}, []
+            for row in zip(*(rows(i, size[k]) for k, i in keep.items())):
+                remap.append(seen.setdefault(row, len(seen)))
+            prim["attributes"] = {k: store(i, [row[c] for row in seen], 34962) for c, (k, i) in enumerate(keep.items())}
+            prim["indices"] = store(prim["indices"], [struct.pack("<H", remap[struct.unpack("<H", r)[0]]) for r in rows(prim["indices"], 2)], 34963)
+    out.extend(b"\0" * (-len(out) % 4))
+    doc.update(accessors=accessors, bufferViews=views, buffers=[{"byteLength": len(out)}])
+    text = json.dumps(doc, separators=(",", ":")).encode()
+    text += b" " * (-len(text) % 4)
+    with open(path, "wb") as f:
+        f.write(struct.pack("<4sII", b"glTF", 2, 28 + len(text) + len(out)))
+        f.write(struct.pack("<I4s", len(text), b"JSON") + text + struct.pack("<I4s", len(out), b"BIN\0") + out)
+
+
 def main():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     materials = {}
@@ -320,7 +364,9 @@ def main():
     bpy.ops.export_scene.gltf(filepath=OUT, export_format="GLB", export_yup=True, export_apply=True,
                               export_animations=False, export_materials="EXPORT")
     assert tris <= 15000, f"wagon is {tris} triangles; the budget is 15000"
-    print(f"WAGON_OK tris={tris} out={OUT}")
+    slim(OUT)
+    assert os.path.getsize(OUT) <= 300 * 1024, f"wagon is {os.path.getsize(OUT)} bytes; the budget is 300 KB"
+    print(f"WAGON_OK tris={tris} bytes={os.path.getsize(OUT)} out={OUT}")
 
 
 main()
