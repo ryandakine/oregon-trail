@@ -14,16 +14,24 @@ function humanize(str) {
 
 // The shareable image lives in two scripts the game does not load up front:
 // tombstone.js draws the card, html2canvas turns it into the PNG.
+// One load per script, shared by every press: a second press while the first
+// is still loading waits on the same tag. A failed load is forgotten, so the
+// next press tries again.
+const scriptLoads = new Map();
 function loadScript(src) {
-  return new Promise((resolve, reject) => {
+  let load = scriptLoads.get(src);
+  if (load) return load;
+  load = new Promise((resolve, reject) => {
     const done = document.querySelector(`script[src="${src}"]`);
     if (done?.dataset.loaded) return resolve();
     const s = document.createElement("script");
     s.src = src;
     s.onload = () => { s.dataset.loaded = "1"; resolve(); };
-    s.onerror = () => { s.remove(); reject(new Error(`could not load ${src}`)); };
+    s.onerror = () => { s.remove(); scriptLoads.delete(src); reject(new Error(`could not load ${src}`)); };
     document.head.appendChild(s);
   });
+  scriptLoads.set(src, load);
+  return load;
 }
 
 let cardRequest = 0;

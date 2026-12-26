@@ -179,6 +179,12 @@ class Part:
 
     def __init__(self, verts, faces, normals, colors):
         self.verts, self.faces, self.normals, self.colors = verts, faces, normals, colors
+        self.ink = 1.0
+
+    def bare(self):
+        """No ink outline round this piece."""
+        self.ink = 0.0
+        return self
 
 
 def paint(color, p, n):
@@ -319,7 +325,8 @@ def build(name, parts, material, origin=(0, 0, 0), parent=None):
         me.materials.append(material)
         me.polygons.foreach_set("use_smooth", [True] * len(me.polygons))
         col = me.color_attributes.new(name="Color", type="FLOAT_COLOR", domain="POINT")
-        rgba = np.concatenate([np.clip(np.concatenate([q.colors for q in parts]), 0, 1), np.ones((len(verts), 1))], 1)
+        ink = np.concatenate([np.full((len(q.verts), 1), q.ink) for q in parts])
+        rgba = np.concatenate([np.clip(np.concatenate([q.colors for q in parts]), 0, 1), ink], 1)
         col.data.foreach_set("color", rgba.ravel())
         me.color_attributes.active_color = col
         me.update()
@@ -338,10 +345,10 @@ def start():
     bpy.ops.wm.read_factory_settings(use_empty=True)
 
 
-def material(name):
+def material(name, both_sides=False):
     m = bpy.data.materials.new(name)
     m.use_nodes = True
-    m.use_backface_culling = True
+    m.use_backface_culling = not both_sides
     return m
 
 

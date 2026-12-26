@@ -420,7 +420,7 @@ const KINDS = {
   red_outcrop: { near: outcrop(1), far: outcrop(0), lod: 48, map: 'stone', cell: 9, reach: 190, grove: 40, wide: 2.8, sway: 0, sink: 0.2, shadow: true },
   deadfall: { near: (k) => fallenLog(k, lin([104, 78, 56]), MOSS), bare: true, cell: 6, reach: 90, grove: 0, wide: 1.6, sway: 0, lie: true, shadow: true },
   driftwood: { near: (k) => fallenLog(k, lin([158, 136, 112]), lin([206, 190, 166])), bare: true, cell: 7, reach: 90, grove: 0, wide: 1.6, sway: 0, lie: true, shadow: true },
-  snow_drift: { near: drift, map: 'snowDrift', leafy: true, cell: 3.2, reach: 130, grove: 0, wide: 1.4, sway: 0, lie: true },
+  snow_drift: { near: drift, map: 'snowDrift', leafy: true, cell: 3.2, reach: 130, grove: 0, wide: 2.5, sway: 0, lie: true },
   split_rail: { near: railFence, bare: true, cell: FENCE_SPAN, reach: 120, wide: 0.3, sway: 0, fence: true, shadow: true },
   cabin: { near: cabin, bare: true, cell: 26, reach: 180, wide: 3, sway: 0, shadow: true },
 };
@@ -530,6 +530,11 @@ function tallestAt(rel) {
     : (rel > -12 ? 0.62 : rel > -17 ? mix(0.62, 2.4, (-rel - 12) / 5) : rel > -20 ? mix(2.4, 7, (-rel - 17) / 3) : 99);
 }
 
+// One frame's share of the work when a re-seed is spread out: grid cells looked
+// at while planting (a prop found costs PROP_COST more), points of backdrop.
+const JOB_CELLS = 10000, PROP_COST = 12;
+const JOB_POINTS = 3000;
+
 const STRIDE = 17; // x y absZ need m0..m8 height radius shade | see plantRow
 
 // `textures` is part of the shared factory shape; the props paint their own.
@@ -546,6 +551,10 @@ export function createScenery({ terrain, textures, lowDetail = false } = {}) {
   let toneGain = 1;        // the horror tone drains the props along with the land
   const wind = { value: 0 };
   const plots = new Map(); // kind → { rows: Map(gz → Float32Array), near, far }
+  const work = terrain.work || { scenery: 0 };
+  let planted = 0;         // cells looked at since the last job was counted
+  let view = null;         // what the last cull saw: how far each way rows are needed
+  const warm = new Set();  // meshes to put before the renderer once, empty (see grow)
 
   // ── Materials ──
   function propMaterial(kind, map) {
@@ -615,6 +624,7 @@ export function createScenery({ terrain, textures, lowDetail = false } = {}) {
   function plot(name) {
     let p = plots.get(name);
     if (!p) {
+      work.scenery++;
       const kind = KINDS[name];
       p = { name, kind, rows: new Map(), near: propMesh(kind, kind.near, kind.map), far: null };
       if (kind.far) p.far = propMesh(kind, kind.far, kind.farMap || kind.map);
@@ -698,7 +708,14 @@ export function createScenery({ terrain, textures, lowDetail = false } = {}) {
       const drop = (kind.sink || 0.03) + (kind.lie || kind.fence ? 0 : Math.min(0.6, Math.hypot(sx, sz) * kind.wide * 0.5));
       out.push(x, y0, absZ, need, right[0], right[1], right[2], up[0], up[1], up[2], fwd[0], fwd[1], fwd[2], v, tallest, drop, hash(gx, gz, seed + 8));
     }
+    planted += (2 * n + 1) + (out.length / STRIDE) * PROP_COST;
     return Float32Array.from(out);
+  }
+
+  // First and last grid row of a kind the last camera can reach.
+  function span(kind) {
+    const { cz, ahead, behind, fog } = view, reach = Math.min(kind.reach * TIERS[tier].reach, fog);
+    return [Math.floor((scroll + cz - reach * ahead - 14) / kind.cell), Math.floor((scroll + cz + reach * behind + 14) / kind.cell)];
   }
 
   // ── Who is on screen ──
@@ -729,22 +746,26 @@ export function createScenery({ terrain, textures, lowDetail = false } = {}) {
 
     // The strip of trail the frame can reach, so rows out of sight are not planted.
     const az = Math.atan2(fx, fz), half = Math.atan(side), sees = (dir) => Math.cos(Math.min(Math.PI, Math.max(0, Math.abs(wrap(az - dir)) - half)));
-    const ahead = Math.max(0, sees(Math.PI)), behind = Math.max(0, sees(0));
+    view = { cz, ahead: Math.max(0, sees(Math.PI)), behind: Math.max(0, sees(0)), fog };
 
     // The backdrop is drawn whatever it costs, and two of them cross-fading in a
     // wide window can take the whole budget. The ground keeps a quarter of it
     // regardless, or a phone crosses a border over bare earth.
     const room = Math.max(T.triangles * 0.25, T.triangles - horizon.place(camera, az, half, scroll));
+    planted = 0;
     const drawn = scatter(1);
     if (drawn > room) scatter(room / drawn);
+    work.scenery += Math.floor(planted / JOB_CELLS); // the odd row as the land scrolls by is no job
+    for (const mesh of warm) mesh.visible = true;
+    warm.clear();
 
     function scatter(thin) {
       let triangles = 0;
       for (const p of plots.values()) {
         const want = active.get(p.name), density = want ? want.d * thin : 0;
         if (density <= 0) { hideMesh(p.near); if (p.far) hideMesh(p.far); continue; }
-        const { kind } = p, cell = kind.cell, reach = Math.min(kind.reach * T.reach, fog), lod = p.far ? kind.lod * T.lod : Infinity;
-        const g0 = Math.floor((scroll + cz - reach * ahead - 14) / cell), g1 = Math.floor((scroll + cz + reach * behind + 14) / cell);
+        const { kind } = p, reach = Math.min(kind.reach * T.reach, fog), lod = p.far ? kind.lod * T.lod : Infinity;
+        const [g0, g1] = span(kind);
         for (const gz of p.rows.keys()) if (gz < g0 - 24 || gz > g1 + 24) p.rows.delete(gz);
         let nNear = 0, nFar = 0;
         for (let gz = g0; gz <= g1; gz++) {
@@ -808,12 +829,13 @@ export function createScenery({ terrain, textures, lowDetail = false } = {}) {
   }
 
   // ── The horizon ──
-  const horizon = createHorizon(group);
+  const horizon = createHorizon(group, work);
 
   // ── Blend ──
-  function resolve() {
+  // What grows at a blend: kind → { d, s, c0, c1 }.
+  function mixAt(blend) {
     const T = TIERS[tier], A = PLANTING[blend.a] || PLANTING.arc_prairie, B = PLANTING[blend.b] || A, t = blend.a === blend.b ? 0 : blend.t;
-    active = new Map();
+    const active = new Map();
     for (const name of new Set([...Object.keys(A), ...Object.keys(B)])) {
       const a = A[name], b = B[name], pa = a || b, pb = b || a;
       if (T.only && !(pa.low || pb.low)) continue;
@@ -823,13 +845,69 @@ export function createScenery({ terrain, textures, lowDetail = false } = {}) {
       const d = (wa + wb) * (KINDS[name].fence || KINDS[name].rows ? 1 : T.density);
       if (d <= 0) continue;
       active.set(name, { d, s0: mix(pa.s[0], pb.s[0], t), s1: mix(pa.s[1], pb.s[1], t), out: mix(pa.out || 0, pb.out || 0, t), c0: mix3(pa.lin[0], pb.lin[0], t), c1: mix3(pa.lin[1], pb.lin[1], t) });
-      plot(name);
     }
-    horizon.blend(blend.a, blend.b, t, T);
+    return active;
+  }
+
+  function resolve() {
+    active = mixAt(blend);
+    for (const name of active.keys()) plot(name);
+    horizon.blend(blend.a, blend.b, blend.a === blend.b ? 0 : blend.t, TIERS[tier]);
     stale = true;
   }
 
-  function uproot() { for (const p of plots.values()) p.rows.clear(); stale = true; }
+  function blendOf(a, b, t) { return { a: a.id, b: (b || a).id, t: clamp01(t || 0) }; }
+
+  function uproot() { for (const p of plots.values()) { p.rows.clear(); p.next = null; } stale = true; }
+
+  // The meshes of new kinds and the backdrops of `ids`, one heavy job per turn.
+  function* make(kinds, ids) {
+    const T = TIERS[tier];
+    for (const name of kinds) {
+      if (plots.has(name)) continue;
+      const p = plot(name);
+      // Drawn with no props in it, a mesh costs no draw call, but its shader is
+      // compiled and its texture uploaded: now, not all together at the swap.
+      for (const mesh of [p.near, p.far]) if (mesh) { mesh.castShadow = T.shadows && !!p.kind.shadow && mesh === p.near; warm.add(mesh); }
+      stale = true;
+      yield;
+    }
+    for (const id of ids) yield* horizon.grow(id, T);
+  }
+
+  /** Get the stretch ahead ready in idle frames, so its border costs only the
+   *  planting. One heavy job per turn; nothing on screen changes. */
+  function* lookAhead(segment) {
+    horizon.keep(segment.id);
+    yield* make([...mixAt(blendOf(segment, segment, 0)).keys()], [segment.id]);
+  }
+
+  // Everything the blend (a, b, t) will need and does not have yet, one heavy job
+  // per turn: the meshes of kinds new to the trail, the new stretch's backdrop,
+  // and every kind planted on the ground it will stand on. Nothing on screen
+  // changes; the invalidate() and setSegmentBlend() that follow only swap it in.
+  function* grow(a, b, t) {
+    const to = blendOf(a, b, t), kinds = [...mixAt(to).keys()], ground = terrain.stagedGround;
+    yield* make(kinds, horizon.needs(to.a, to.b, to.t));
+    if (!view) return;
+    planted = 0;
+    for (const name of kinds) {
+      const p = plots.get(name), [g0, g1] = span(p.kind), slack = Math.ceil(3 / p.kind.cell);
+      if (ground && p.next?.ground !== ground) p.next = { ground, rows: new Map() };
+      const rows = ground ? p.next.rows : p.rows;
+      for (let gz = g0 - slack; gz <= g1 + slack; gz++) {
+        if (rows.has(gz)) continue;
+        rows.set(gz, terrain.onStaged ? terrain.onStaged(() => plantRow(p, gz)) : plantRow(p, gz));
+        if (planted >= JOB_CELLS) { work.scenery++; yield; planted = 0; }
+      }
+    }
+    if (planted > 0) { work.scenery++; yield; }
+  }
+  // True when setSegmentBlend(a, b, t) has nothing heavy to make first.
+  function ready(a, b, t) {
+    const to = blendOf(a, b, t);
+    return [...mixAt(to).keys()].every((name) => active.has(name)) && horizon.needs(to.a, to.b, to.t).every((id) => horizon.has(id, TIERS[tier]));
+  }
 
   // Read-only facts for tests and the screenshot script.
   group.userData.stats = () => {
@@ -856,13 +934,22 @@ export function createScenery({ terrain, textures, lowDetail = false } = {}) {
       wind.value = scrollZ;
     },
     setSegmentBlend(a, b, t) {
-      const next = { a: a.id, b: (b || a).id, t: clamp01(t || 0) };
+      const next = blendOf(a, b, t);
       if (next.a === blend.a && next.b === blend.b && next.t === blend.t) return;
       blend = next;
       resolve();
     },
     /** The ground moved under the props (river, pad, new hills): plant again. */
-    invalidate() { uproot(); },
+    invalidate() {
+      for (const p of plots.values()) {
+        p.rows = p.next && p.next.ground === terrain.ground ? p.next.rows : new Map();
+        p.next = null;
+      }
+      stale = true;
+    },
+    grow,
+    lookAhead,
+    ready,
     setQuality(q) {
       const next = q === 'low' ? 'low' : 'high';
       if (next === tier) return;
@@ -909,7 +996,10 @@ class Horizon {
     this.columns = columns; this.rowScale = rowScale;
     this.nv = 0; this.p = new Float32Array(3 << 15); this.c = new Float32Array(3 << 15); this.x = new Float32Array(3 << 15);
     this.nt = 0; this.t = new Uint32Array(1 << 17); // a, b, c, direction bin
+    this.points = 0;
   }
+  // The shapes below are generators: a turn ends when this says a job is full.
+  full(n = 1) { this.points += n; if (this.points < JOB_POINTS) return false; this.points = 0; return true; }
   vert(az, R, y, c, haze, drift, glow = 0) {
     const i = this.nv * 3;
     if (i >= this.p.length) { this.p = grown(this.p); this.c = grown(this.c); this.x = grown(this.x); }
@@ -930,11 +1020,12 @@ class Horizon {
   // with s (distance along the horizon) and h, not x and z: these slopes face
   // the eye, and a pattern laid flat on the ground smears down them.
   // `beds` draws level rock layers in the shader, finer than the mesh.
-  land({ near, far, rows, haze, drift, beds = 0, shape, paint }) {
+  *land({ near, far, rows, haze, drift, beds = 0, shape, paint }) {
     const N = this.columns, M = Math.max(3, Math.round(rows * this.rowScale)), deg = new Float32Array((N + 1) * (M + 1)), id = [];
     for (let j = 0; j <= M; j++) for (let i = 0; i <= N; i++) {
       const v = j / M, az = ((i % N) / N) * Math.PI * 2, R = mix(near, far, v);
       deg[j * (N + 1) + i] = shape(az, v, Math.sin(az) * R, Math.cos(az) * R);
+      if (this.full()) yield;
     }
     for (let j = 0; j <= M; j++) for (let i = 0; i <= N; i++) {
       const v = j / M, az = (i / N) * Math.PI * 2, R = mix(near, far, v), h = deg[j * (N + 1) + i];
@@ -942,6 +1033,7 @@ class Horizon {
       const back = deg[Math.min(M, j + 1) * (N + 1) + i] - deg[Math.max(0, j - 1) * (N + 1) + i];
       const x = Math.sin(az) * R, z = Math.cos(az) * R;
       id.push(this.vert(az, R, rise(h, R), lin(paint({ az, v, h, x, z, s: wrap(az - 2.1) * R, across: (r - l) * N / 720, back: back * M / 10 })), haze, drift, -beds));
+      if (this.full()) yield;
     }
     for (let i = 0; i < N; i++) for (let j = 0; j < M; j++) {
       const a = j * (N + 1) + i, b = a + 1, c = a + N + 1, d = c + 1, az = ((i + 0.5) / N) * Math.PI * 2;
@@ -953,9 +1045,10 @@ class Horizon {
 
   // Trees standing on the strip just laid, too far to be more than a shape:
   // two flat halves, one lit, one shaded.
-  trees({ per, size, light, dark, round = false, seed, where = () => 1, from = 0.1, to = 1 }) {
+  *trees({ per, size, light, dark, round = false, seed, where = () => 1, from = 0.1, to = 1 }) {
     const { near, far, haze, drift } = this.span, n = Math.round(360 * per * (this.rowScale < 1 ? 0.55 : 1)), L = lin(light), D = lin(dark);
     for (let i = 0; i < n; i++) {
+      if (this.full()) yield;
       const az = hash(i, 1, seed) * Math.PI * 2, v = mix(from, to, hash(i, 2, seed)), R = mix(near, far, v);
       if (hash(i, 3, seed) > where(az, v)) continue;
       const y = rise(this.at(az, v), R) - 0.4, s = size * (0.6 + hash(i, 4, seed) * 0.8), w = (s * (round ? 0.52 : 0.24)) / R, f = 0.75 + hash(i, 5, seed) * 0.5;
@@ -973,7 +1066,7 @@ class Horizon {
   }
 
   // Water winding up a strip toward the horizon, narrowing as it goes.
-  river({ at, width, bends, swing, seed, from = 0, to = 0.97, strands = 1 }) {
+  *river({ at, width, bends, swing, seed, from = 0, to = 0.97, strands = 1 }) {
     const { near, far, haze, drift } = this.span, S = 64, c = lin([104, 156, 204]);
     for (const a0 of at) for (let s = 0; s < strands; s++) {
       let prev = null;
@@ -981,6 +1074,7 @@ class Horizon {
         const v = mix(from, to, i / S), R = mix(near, far, v), narrow = Math.pow(1 - v * 0.86, 1.25);
         const bend = Math.sin(v * bends * 6.28 + seed) * swing * narrow + Math.sin(v * bends * 14.1 + seed * 2) * swing * 0.25 * narrow;
         const az = a0 + (bend + (s - (strands - 1) / 2) * width * 1.9 * narrow * (1 + 0.6 * Math.sin(v * 19 + s * 2.1))) * DEG, w = width * narrow * (0.8 + 0.3 * Math.sin(v * 23 + s)) * 0.5 * DEG;
+        if (this.full(2)) yield;
         const row = [az - w, az + w].map((a) => this.vert(a, R - 0.8, rise(this.at(a, v), R) + 0.35, c, haze * 0.6, drift, 1));
         if (prev) { this.tri(prev[0], prev[1], row[0], az); this.tri(prev[1], row[1], row[0], az); }
         prev = row;
@@ -989,7 +1083,7 @@ class Horizon {
   }
 
   // A solid of revolution with its own fine mesh: the spire, the snow cone.
-  spun({ at, R, haze, drift, beds = 0, rings, sides, profile, paint, wobble = 0, seed }) {
+  *spun({ at, R, haze, drift, beds = 0, rings, sides, profile, paint, wobble = 0, seed }) {
     for (const a0 of at) {
       const id = [];
       for (let j = 0; j <= rings; j++) for (let i = 0; i <= sides; i++) {
@@ -998,10 +1092,17 @@ class Horizon {
         // Flattened toward the eye, or its skirt would reach in front of the hills.
         const along = Math.sin(t) * r * w, deep = Math.cos(t) * r * w * 0.22, x = Math.sin(a0) * (R + deep) + Math.cos(a0) * along, z = Math.cos(a0) * (R + deep) - Math.sin(a0) * along;
         id.push(this.vert(Math.atan2(x, z), Math.hypot(x, z), rise(deg, R), lin(paint(v, t, w)), haze, drift, -beds));
+        if (this.full()) yield;
       }
       for (let j = 0; j < rings; j++) for (let i = 0; i < sides; i++) {
         const a = j * (sides + 1) + i;
-        this.tri(id[a], id[a + 1], id[a + sides + 1], a0); this.tri(id[a + 1], id[a + sides + 2], id[a + sides + 1], a0);
+        // Each face under its own direction, not the landmark's middle: Mt. Hood
+        // is 35 degrees wide, and it must stay while any part of it is in frame.
+        for (const f of [[id[a], id[a + 1], id[a + sides + 1]], [id[a + 1], id[a + sides + 2], id[a + sides + 1]]]) {
+          let x = 0, z = 0;
+          for (const q of f) { x += this.p[q * 3]; z += this.p[q * 3 + 2]; }
+          this.tri(...f, Math.atan2(x, z));
+        }
       }
     }
   }
@@ -1161,8 +1262,9 @@ const BACKDROPS = {
 // Bounded, so a landmark drifts across the frame and back, never out of it.
 const DRIFT_SPAN = 900;
 
-function createHorizon(group) {
+function createHorizon(group, work) {
   const cache = new Map();
+  let ahead = null; // the stretch being made ready, not on screen yet
   const slots = [0, 1].map((i) => {
     const uniforms = { uDrift: { value: 0 }, uRise: { value: 1 } };
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
@@ -1221,17 +1323,34 @@ function createHorizon(group) {
   reset.frustumCulled = false;
   group.add(reset);
 
-  function geometry(id, T) {
-    const key = `${id}:${T.columns}`;
-    if (!cache.has(key)) {
-      const b = new Horizon(T.columns, T.rows);
-      (BACKDROPS[id] || BACKDROPS.arc_prairie)(b);
-      cache.set(key, b.build());
-    }
-    return cache.get(key);
+  const keyOf = (id, T) => `${id}:${T.columns}`;
+
+  // Builds one stretch's backdrop, a job per turn, and keeps it.
+  function* grow(id, T) {
+    const key = keyOf(id, T);
+    if (cache.has(key)) return;
+    const h = new Horizon(T.columns, T.rows), shapes = [], b = { at: (az, v) => h.at(az, v) };
+    for (const kind of ['land', 'trees', 'river', 'spun']) b[kind] = (o) => shapes.push([kind, o]);
+    (BACKDROPS[id] || BACKDROPS.arc_prairie)(b);
+    for (const [kind, o] of shapes) for (const _ of h[kind](o)) { work.scenery++; yield; }
+    work.scenery++;
+    yield;
+    // Two builders of one stretch can overlap (the idle look-ahead and a border
+    // crossing). The first to finish may be on screen already: keep that one.
+    if (!cache.has(key)) cache.set(key, h.build());
+    work.scenery++;
+    yield;
   }
+  function geometry(id, T) {
+    for (const _ of grow(id, T)) { /* all of it, now */ }
+    return cache.get(keyOf(id, T));
+  }
+  const needs = (a, b, t) => (a === b || t <= 0 ? [a] : t >= 1 ? [b] : [a, b]);
 
   return {
+    grow, needs,
+    keep(id) { ahead = id; },
+    has: (id, T) => cache.has(keyOf(id, T)),
     blend(a, b, t, T) {
       // One sinks into the haze as the other comes up out of it.
       const want = a === b || t <= 0 ? [[a, 1]] : t >= 1 ? [[b, 1]] : [[a, 1 - t], [b, t]];
@@ -1242,7 +1361,7 @@ function createHorizon(group) {
         s.uniforms.uRise.value = want.length > 1 ? smooth(0, 0.85, want[i][1]) : 1;
       });
       // The trail only goes one way: a stretch left behind gives its memory back.
-      for (const [key, g] of cache) if (!slots.some((s) => s.mesh.visible && s.mesh.geometry === g)) { g.dispose(); cache.delete(key); }
+      for (const [key, g] of cache) if (key !== keyOf(ahead, T) && !slots.some((s) => s.mesh.visible && s.mesh.geometry === g)) { g.dispose(); cache.delete(key); }
     },
     /** Follow the camera; returns the triangles it will draw. */
     place(camera, az, half, scroll) {

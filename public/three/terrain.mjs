@@ -89,7 +89,8 @@ function flatPadWeight(x, absZ) {
   return t * t * (3 - 2 * t);
 }
 
-function terrainHeight(x, absZ, biome) {
+/** The land as it lies: no road, no river, no pad. */
+function naturalHeight(x, absZ, biome) {
   const amp = biome ? biome.hillAmp : 1.0;
   // Three octaves of smooth noise
   const h0 = Math.sin(x * 0.08 + absZ * 0.05) * Math.cos(absZ * 0.07 - x * 0.04) * 2.8;
@@ -100,6 +101,112 @@ function terrainHeight(x, absZ, biome) {
   if (biome && biome.rockiness > 0.5) {
     const crag = Math.sin(x * 0.9 + absZ * 0.7 + 3.7) * Math.cos(x * 0.6 - absZ * 0.5) * 0.6;
     h += crag * biome.rockiness;
+  }
+  return h;
+}
+
+// Roadbed. The wagon road is a graded track: level enough to roll on, cut into
+// the rises and filled over the dips, easing back into the natural land.
+//
+// The grade line is the closest one to the natural ground that never climbs
+// faster than ROAD_CLIMB: halfway between the lowest such line lying wholly
+// above the ground and the highest lying wholly below it. The road also leans a
+// little with the hillside (ROAD_LEAN), found the same way, so it reads as worn
+// into the land and not laid on it. Smoothing afterwards cannot steepen either.
+// The worst case along the edge of the bed is ROAD_CLIMB + ROAD_HALF *
+// ROAD_LEAN_TURN + ROAD_LEAN * the trail's sway (0.087) = 0.235, 13.2 degrees.
+const ROAD_HALF      = 2.8;   // full grade: the caravan's 2.6 plus the trail's sway along its length
+const ROAD_OUT       = 6.6;   // natural ground again from here
+const ROAD_REACH     = ROAD_OUT + 2.3; // |x| past this is never road: the trail sways 2.3 at most
+const ROAD_CLIMB     = 0.2;   // rise per unit along the trail
+const ROAD_LEAN      = 0.08;  // rise per unit across it (4.6 degrees)
+const ROAD_LEAN_TURN = 0.01;  // change of lean per unit along
+const ROAD_SIDE      = 4.5;   // the ground is read this far either side, mid-bank: cut and fill balance
+const ROAD_BLOCK     = 128;   // 1-unit knots worked out at a time
+const ROAD_BLUR      = [0.267, 0.213, 0.110, 0.036, 0.0075]; // gaussian, sigma 1.5; sums to 1 both sides
+
+// Grade blocks, kept per biome. A biome is never changed in place, so its
+// identity is the key. A border crossing asks about two biomes turn and turn
+// about in every frame (the ground on screen and the ground being made), so
+// both are kept; a biome nothing holds any more is let go with its blocks.
+const ROAD_BLOCKS_KEPT = 64;   // per biome: 8,192 units of trail
+const _roads = new WeakMap();  // biome -> { blocks: Map(index -> { index, y, lean }), last }
+const _roadPlain = { blocks: new Map(), last: null }; // asked with no biome
+let _roadBiome, _road = null;  // the pair used last
+let _roadBlocksBuilt = 0;      // a read-only fact for tests
+
+/** In place: the closest line to `v` that changes by at most `step` per knot. */
+function limitSlope(v, step) {
+  const n = v.length, over = Float64Array.from(v);
+  for (let i = 1; i < n; i++) {
+    over[i] = Math.max(over[i], over[i - 1] - step);
+    v[i]    = Math.min(v[i], v[i - 1] + step);
+  }
+  for (let i = n - 2; i >= 0; i--) {
+    over[i] = Math.max(over[i], over[i + 1] - step);
+    v[i]    = Math.min(v[i], v[i + 1] + step);
+  }
+  for (let i = 0; i < n; i++) v[i] = (v[i] + over[i]) / 2;
+}
+
+function roadBlock(index, biome) {
+  // Ground further off than this cannot bear on the grade line, so neighbouring
+  // blocks agree where they meet. 4.32 and 0.6 are naturalHeight's own bounds.
+  const pad = Math.ceil(2 * (4.32 * (biome ? biome.hillAmp : 1) + 0.6) / ROAD_CLIMB) + 6;
+  const n = ROAD_BLOCK + 2 * pad, from = index * ROAD_BLOCK - pad;
+  const y = new Float64Array(n), lean = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    const z = from + i, x = trailXAt(z);
+    const l = naturalHeight(x - ROAD_SIDE, z, biome), r = naturalHeight(x + ROAD_SIDE, z, biome);
+    y[i] = (l + r) / 2;
+    lean[i] = Math.max(-ROAD_LEAN, Math.min(ROAD_LEAN, (r - l) / (2 * ROAD_SIDE)));
+  }
+  limitSlope(y, ROAD_CLIMB);
+  limitSlope(lean, ROAD_LEAN_TURN);
+  // One knot before the block and two after it, for the spline.
+  const smooth = (v) => Float64Array.from({ length: ROAD_BLOCK + 3 }, (_, k) => {
+    const i = pad - 1 + k;
+    let sum = v[i] * ROAD_BLUR[0];
+    for (let j = 1; j < ROAD_BLUR.length; j++) sum += (v[i - j] + v[i + j]) * ROAD_BLUR[j];
+    return sum;
+  });
+  _roadBlocksBuilt++;
+  return { index, y: smooth(y), lean: smooth(lean) };
+}
+
+/** Height of the roadbed at absZ, `off` units right of the trail's centre line. */
+function roadHeight(off, absZ, biome) {
+  const cell = Math.floor(absZ), index = Math.floor(cell / ROAD_BLOCK);
+  if (!_road || biome !== _roadBiome) {
+    _roadBiome = biome;
+    _road = biome ? _roads.get(biome) : _roadPlain;
+    if (!_road) _roads.set(biome, _road = { blocks: new Map(), last: null });
+  }
+  if (!_road.last || _road.last.index !== index) {
+    let block = _road.blocks.get(index);
+    if (!block) {
+      if (_road.blocks.size >= ROAD_BLOCKS_KEPT) _road.blocks.clear();
+      block = roadBlock(index, biome);
+      _road.blocks.set(index, block);
+    }
+    _road.last = block;
+  }
+  // Cubic B-spline: no kinks, and never steeper than its knots.
+  const k = cell - index * ROAD_BLOCK, t = absZ - cell, u = 1 - t;
+  const a = u * u * u / 6, d = t * t * t / 6;
+  const b = 2 / 3 - t * t + t * t * t / 2, c = 1 - a - b - d;
+  const { y, lean } = _road.last;
+  return y[k] * a + y[k + 1] * b + y[k + 2] * c + y[k + 3] * d
+    + (lean[k] * a + lean[k + 1] * b + lean[k + 2] * c + lean[k + 3] * d) * off;
+}
+
+function terrainHeight(x, absZ, biome) {
+  const off = Math.abs(x) < ROAD_REACH ? x - trailXAt(absZ) : ROAD_OUT;
+  const rd = Math.abs(off);
+  let h = rd > ROAD_HALF ? naturalHeight(x, absZ, biome) : 0;
+  if (rd < ROAD_OUT) {
+    const t = Math.min(1, (ROAD_OUT - rd) / (ROAD_OUT - ROAD_HALF));
+    h += (roadHeight(off, absZ, biome) - h) * t * t * (3 - 2 * t);
   }
   if (_riverCarve) {
     const s = riverCarveAt(absZ);
@@ -774,14 +881,19 @@ export function createTerrain({ textures = null, biome = null } = {}) {
 
   // ── Mood-arc blend state (see setBiomeBlend) ──
   // blendKey is the signature of the QUANTISED half; null forces the next
-  // setBiomeBlend to rebuild. The scratch colours are rewritten in place and
-  // handed to currentBiome by reference — safe because the only reader is the
-  // rewriteAll() that runs synchronously on the same step.
+  // setBiomeBlend to rebuild.
   let blendKey = null;
   const _blendTint      = new THREE.Color();
-  const _blendGrassTint = new THREE.Color();
-  const _blendGroundAlt = new THREE.Color();
-  const _blendSplat     = [1, 0, 0, 0];
+
+  // ── Re-seeding ahead of time (see stageBlend) ──
+  let staged = null;  // { key, biome, ground }: the next step, not on screen yet
+  let ground = {};    // identity of the ground on screen; whatever is scattered on it compares this
+  // What the land did this frame, for tests: `terrain`, `grass` and `scenery`
+  // count heavy jobs, `chunks` the terrain chunks written. The live loop zeroes
+  // it and sets `live`, which lets a routine grass re-seed wait one frame.
+  const work = { live: false, terrain: 0, grass: 0, scenery: 0, chunks: 0 };
+  const CHUNKS_PER_JOB = 3; // what one recycle of the ring writes at most
+  function wrote(n) { work.chunks += n; work.terrain += Math.ceil(n / CHUNKS_PER_JOB); }
 
   // ── Chunk ring ──
   const group = new THREE.Group();
@@ -840,6 +952,7 @@ export function createTerrain({ textures = null, biome = null } = {}) {
     // collapses two chunks onto the same span.
     const BAND_TOTAL = CHUNK_COUNT * CHUNK_SIZE;
     const windowMax  = scrollZ + REAR_SPAN - CHUNK_SIZE;
+    let written = 0;
 
     for (const chunk of chunks) {
       const steps = Math.floor((windowMax - chunk.absZ0) / BAND_TOTAL);
@@ -851,6 +964,7 @@ export function createTerrain({ textures = null, biome = null } = {}) {
       const mid = chunk.absZ0 + CHUNK_SIZE / 2 - scrollZ;
       const spacing = Math.abs(mid) > LOD_NEAR_Z ? LOD_FAR_SPACING : LOD_NEAR_SPACING;
       if (steps !== 0 || spacing !== chunk.spacing) {
+        written++;
         // Try in-place rewrite first; full rebuild if grid dimensions changed
         const ok = spacing === chunk.spacing
           && rewriteChunkGeometry(chunk.mesh.geometry, chunk.absZ0, spacing, currentBiome);
@@ -864,6 +978,7 @@ export function createTerrain({ textures = null, biome = null } = {}) {
       // Update mesh world position: X and Y stay at origin; Z shifts by -scrollZ
       chunk.mesh.position.set(0, 0, chunk.absZ0 - scrollZ);
     }
+    wrote(written);
   }
 
   // ── setBiome ──
@@ -930,40 +1045,105 @@ export function createTerrain({ textures = null, biome = null } = {}) {
     biomeUniforms.uBiomeMix.value = lerpNum(shapeA.tintMix, shapeB.tintMix, f);
 
     // Quantised half.
-    const q = Math.round(f * BLEND_STEPS) / BLEND_STEPS;
-    const key = `${shapeA.key}>${shapeB.key}@${q}|${a.palette.groundAlt}>${segB.palette.groundAlt}`;
-    if (key === blendKey) return false;
-    blendKey = key;
-
-    _blendGrassTint.copy(shapeA.grassTint).lerp(shapeB.grassTint, q);
-    _blendGroundAlt.copy(pcolor(a.palette.groundAlt)).lerp(pcolor(segB.palette.groundAlt), q);
-    for (let i = 0; i < 4; i++) {
-      _blendSplat[i] = lerpNum(shapeA.baseSplat[i], shapeB.baseSplat[i], q);
-    }
-    currentBiome = {
-      key,
-      grassTint: _blendGrassTint,
-      groundAltColor: _blendGroundAlt,
-      altAmt: lerpNum(shapeA.altAmt, shapeB.altAmt, q),
-      hillAmp: lerpNum(shapeA.hillAmp, shapeB.hillAmp, q),
-      rockiness: lerpNum(shapeA.rockiness, shapeB.rockiness, q),
-      baseSplat: _blendSplat,
-    };
-    rewriteAll();
+    const step = blendStep(a, segB, f);
+    const ready = staged && staged.key === step.key ? staged : null;
+    staged = null;
+    if (step.key === blendKey) return false;
+    blendKey = step.key;
+    currentBiome = step.biome;
+    rewriteAll(ready);
     return true;
+  }
+
+  // The quantised step a blend falls on. Both ends of a cross-fade are the plain
+  // stretch itself, so entering and leaving the window rewrites nothing.
+  function blendStep(a, segB, f) {
+    const shapeA = BIOMES[a.biome] || BIOMES.prairie;
+    const shapeB = BIOMES[segB.biome] || BIOMES.prairie;
+    const q = Math.round(f * BLEND_STEPS) / BLEND_STEPS;
+    if (q === 1 && a !== segB) return blendStep(segB, segB, 0); // exactly it, not a rounding away
+    const from = `${shapeA.key}|${a.palette.groundAlt}`, to = `${shapeB.key}|${segB.palette.groundAlt}`;
+    const key = q === 0 || from === to ? from : `${from}>${to}@${q}`;
+    return {
+      key,
+      biome: {
+        key,
+        grassTint: shapeA.grassTint.clone().lerp(shapeB.grassTint, q),
+        groundAltColor: pcolor(a.palette.groundAlt).clone().lerp(pcolor(segB.palette.groundAlt), q),
+        altAmt: lerpNum(shapeA.altAmt, shapeB.altAmt, q),
+        hillAmp: lerpNum(shapeA.hillAmp, shapeB.hillAmp, q),
+        rockiness: lerpNum(shapeA.rockiness, shapeB.rockiness, q),
+        baseSplat: shapeA.baseSplat.map((v, i) => lerpNum(v, shapeB.baseSplat[i], q)),
+      },
+    };
+  }
+
+  // ── The same step, spread over frames ──
+  // Writing nine chunks and re-seeding everything that stands on them is far too
+  // much for one frame, and doing it on screen piece by piece would open seams
+  // between chunks and leave props off the ground. So the next step is written
+  // to a second set of buffers while the old ground stays up: stageBlend() names
+  // it, grow() writes one chunk per turn, onStaged() lets grass and scenery
+  // scatter on it, and the setBiomeBlend() that follows swaps the buffers.
+  /** Returns true when this blend needs a rewrite, and gets it under way. */
+  function stageBlend(a, b, t) {
+    const segB = b && b.palette ? b : a;
+    const step = blendStep(a, segB, t < 0 ? 0 : t > 1 ? 1 : t);
+    staged = step.key === blendKey ? null : { ...step, ground: {} };
+    return !!staged;
+  }
+
+  const isStaged = (chunk) => !!staged && !!chunk.next && chunk.next.ground === staged.ground
+    && chunk.next.absZ0 === chunk.absZ0 && chunk.next.spacing === chunk.spacing;
+
+  /** One heavy job per turn; done when every chunk of the staged step is written. */
+  function* grow() {
+    for (const chunk of chunks) {
+      if (!staged || isStaged(chunk)) continue;
+      const { absZ0, spacing } = chunk;
+      let geo = chunk.next ? chunk.next.geo : null;
+      if (!geo || !rewriteChunkGeometry(geo, absZ0, spacing, staged.biome)) {
+        if (geo) geo.dispose();
+        geo = buildChunkGeometry(absZ0, spacing, staged.biome);
+      }
+      chunk.next = { geo, absZ0, spacing, ground: staged.ground };
+      wrote(1);
+      yield;
+    }
+  }
+
+  /** Run fn with heightAt() answering for the staged step. */
+  function onStaged(fn) {
+    if (!staged) return fn();
+    const shown = currentBiome;
+    currentBiome = staged.biome;
+    try { return fn(); } finally { currentBiome = shown; }
   }
 
   // ── setRiver ──
   // Carve (or clear, with null) a river channel crossing the trail at absZ.
   // Same immediate-rewrite pattern as setBiome — deterministic, no lerp.
-  function rewriteAll() {
+  // `ready` is the staged step being put on screen: its chunks are only swapped in.
+  function rewriteAll(ready = null) {
+    let written = 0;
+    staged = ready; // isStaged() reads it
     for (const chunk of chunks) {
+      if (isStaged(chunk)) {
+        const old = chunk.mesh.geometry;
+        chunk.mesh.geometry = chunk.next.geo;
+        chunk.next = { geo: old, ground: null }; // the buffers of the step after this
+        continue;
+      }
+      written++;
       const ok = rewriteChunkGeometry(chunk.mesh.geometry, chunk.absZ0, chunk.spacing, currentBiome);
       if (!ok) {
         chunk.mesh.geometry.dispose();
         chunk.mesh.geometry = buildChunkGeometry(chunk.absZ0, chunk.spacing, currentBiome);
       }
     }
+    ground = ready ? ready.ground : {};
+    staged = null;
+    wrote(written);
   }
 
   function setRiver(r) {
@@ -1001,6 +1181,7 @@ export function createTerrain({ textures = null, biome = null } = {}) {
   function dispose() {
     for (const chunk of chunks) {
       chunk.mesh.geometry.dispose();
+      if (chunk.next) chunk.next.geo.dispose();
     }
     mat.dispose();
     group.clear();
@@ -1014,6 +1195,15 @@ export function createTerrain({ textures = null, biome = null } = {}) {
     update,
     setBiome,
     setBiomeBlend,
+    stageBlend,
+    grow,
+    onStaged,
+    work,
+    /** Which ground is on screen, and which is staged (null when none is). */
+    get ground() { return ground; },
+    get stagedGround() { return staged && staged.ground; },
+    /** How many road grade blocks have been worked out so far (for tests). */
+    get roadBlocksBuilt() { return _roadBlocksBuilt; },
     setRiver,
     setFlatPad,
     heightAt,

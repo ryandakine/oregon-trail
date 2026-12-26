@@ -31,6 +31,15 @@ const modelsInUse = (h: Harness) => h.page.evaluate(() => {
 const errorsOf = (h: Harness) => h.page.evaluate(() => (((window as Any).__ERRORS || []) as unknown[]).map(String));
 
 describe("hero model files", () => {
+  it("wagon.glb fits the same 300 KB, and carries UVs only where there is a picture to map", () => {
+    const file = readFileSync(path.join(MODELS, "wagon.glb"));
+    expect(file.length).toBeLessThanOrEqual(300 * 1024);
+    const json = JSON.parse(file.toString("utf8", 20, 20 + file.readUInt32LE(12)));
+    for (const p of json.meshes.flatMap((m: Any) => m.primitives)) {
+      const { name } = json.materials[p.material];
+      expect("TEXCOORD_0" in p.attributes, name).toBe(/^(canvas|plank)/.test(name));
+    }
+  });
   for (const name of NAMES) {
     it(`${name}.glb stays inside the phone budget`, () => {
       const file = readFileSync(path.join(MODELS, `${name}.glb`));
@@ -50,6 +59,18 @@ describe("hero model files", () => {
       expect(prims.length).toBeLessThanOrEqual(name === "ox" ? 13 : 11);
     });
   }
+});
+
+describe("the woman's materials", () => {
+  // Drawing both sides of a face costs fill rate and shades closed shapes wrongly.
+  it("only her skirt is an open sheet, drawn from both sides", () => {
+    const file = readFileSync(path.join(MODELS, "pioneer-woman.glb"));
+    const json = JSON.parse(file.toString("utf8", 20, 20 + file.readUInt32LE(12)));
+    expect(json.materials.filter((m: Any) => m.doubleSided).map((m: Any) => m.name)).toEqual(["skirt"]);
+    const wearers = json.nodes.filter((n: Any) => n.mesh !== undefined
+      && json.meshes[n.mesh].primitives.some((p: Any) => json.materials[p.material].doubleSided));
+    expect(wearers.map((n: Any) => n.name)).toEqual(["skirt"]);
+  });
 });
 
 describe("hero models in the 3D world", () => {
@@ -79,6 +100,33 @@ describe("hero models in the 3D world", () => {
           });
           return gap;
         });
+      };
+      // Stand the caravan on a tilted plane instead of the trail: `bank` and `rise`
+      // in degrees, across and along. Returns the plane, in the caravan's space.
+      (window as Any).__plane = (bank: number, rise: number) => {
+        const [a, b] = [bank, rise].map((deg) => Math.tan((deg * Math.PI) / 180));
+        return (x: number, z: number) => a * x - b * z;
+      };
+      (window as Any).__walkOn = (ground: Any, d: number, still = false) => {
+        const t = (window as Any).__three;
+        t.team.setPhase(d, { ground, still });
+        for (const w of t.walkers) {
+          w.group.position.y = ground(w.group.position.x, w.group.position.z);
+          w.setPhase(d, { ground, still });
+        }
+        t.wagon.group.parent.updateMatrixWorld(true);
+      };
+      // A mesh's vertices in the caravan's space, all of them or those listed.
+      (window as Any).__points = (mesh: Any, which?: number[]) => {
+        const t = (window as Any).__three;
+        const m = new t.THREE.Matrix4().copy(t.wagon.group.parent.matrixWorld).invert().multiply(mesh.matrixWorld);
+        const p = mesh.geometry.attributes.position;
+        return (which ?? Array.from({ length: p.count }, (_, i) => i)).map((i) => new t.THREE.Vector3().fromBufferAttribute(p, i).applyMatrix4(m));
+      };
+      (window as Any).__meshesUnder = (root: Any, name: string) => {
+        const out: Any[] = [];
+        root.getObjectByName(name).traverse((o: Any) => { if (o.isMesh && o.name !== "ink") out.push(o); });
+        return out;
       };
     });
   }, 90000);
@@ -140,6 +188,209 @@ describe("hero models in the 3D world", () => {
     }
   });
 
+  // A foot that is not moving over the ground is carrying weight. Its whole sole
+  // has to be on the ground, and no foot may ever be in the ground.
+  for (const [where, bank, rise] of [["level ground", 0, 0], ["a 10 degree side slope", 10, 0], ["the same slope the other way", -10, 0], ["the steepest graded trail", 8, 14]] as const) {
+    it(`every sole lies on the ground it stands on: ${where}`, async () => {
+      const rows = await h.page.evaluate(([bank, rise]) => {
+        const w = window as Any;
+        const t = w.__three;
+        t.setMiles(100); t.preset("travel"); t.freezeAt(120);
+        const oxen = t.team.group.children.filter((c: Any) => c.getObjectByName("leg_fl"));
+        const cast = [
+          ...oxen.map((root: Any, i: number) => ({ who: `ox ${i}`, root, feet: ["shin_fl", "shin_fr", "shin_hl", "shin_hr"], stride: 1.36 })),
+          ...t.walkers.map((r: Any, i: number) => ({ who: i ? "woman" : "man", root: r.group, feet: ["shin_l", "shin_r"], stride: i ? 1.06 : 1.34 })),
+        ];
+        // The sole: what touches the ground when standing square on the level.
+        w.__walkOn(() => 0, 0, true);
+        for (const c of cast) {
+          c.soles = c.feet.map((n: string) => w.__meshesUnder(c.root, n).map((mesh: Any) => {
+            const which = w.__points(mesh).flatMap((p: Any, i: number) => (p.y < 0.005 ? [i] : []));
+            return { mesh, which };
+          }));
+        }
+        const ground = w.__plane(bank, rise);
+        const at = (c: Any) => c.soles.map((parts: Any) => parts.flatMap((s: Any) => w.__points(s.mesh, s.which)));
+        const STEP = 0.01;
+        const out: Array<{ who: string; size: number; under: number; over: number; fewest: number }> = [];
+        for (const c of cast) {
+          const row = { who: c.who, size: Math.min(...at(c).map((s: Any) => s.length)), under: 0, over: 0, fewest: 9 };
+          for (let k = 0; k < 40; k++) {
+            const d = 5 + (k * c.stride) / 40;
+            w.__walkOn(ground, d);
+            const now = at(c);
+            w.__walkOn(ground, d + STEP);
+            const next = at(c);
+            let standing = 0;
+            now.forEach((sole: Any[], i: number) => {
+              const gaps = sole.map((p) => p.y - ground(p.x, p.z));
+              row.under = Math.min(row.under, ...gaps);
+              // The caravan went STEP forward (-Z), so a planted foot fell back by it.
+              const moved = Math.max(...sole.map((p, j) => Math.hypot(next[i][j].x - p.x, next[i][j].y - p.y - (ground(p.x, p.z + STEP) - ground(p.x, p.z)), next[i][j].z - p.z - STEP)));
+              if (moved > 0.002) return;
+              standing++;
+              row.over = Math.max(row.over, ...gaps);
+            });
+            row.fewest = Math.min(row.fewest, standing);
+          }
+          out.push(row);
+        }
+        t.freezeAt(120);
+        return out;
+      }, [bank, rise]);
+      expect(rows.map((r) => r.who)).toEqual(["ox 0", "ox 1", "man", "woman"]);
+      for (const r of rows) {
+        const said = JSON.stringify(r);
+        expect(r.size, said).toBeGreaterThan(3);
+        expect(r.under, said).toBeGreaterThan(-0.03);
+        expect(r.over, said).toBeLessThan(0.03);
+        expect(r.fewest, said).toBeGreaterThanOrEqual(r.who.startsWith("ox") ? 2 : 1);
+      }
+    }, 60000);
+  }
+
+  // Look at each point of her lower legs from outside: the cloth has to come first.
+  for (const [where, bank, rise] of [["level ground", 0, 0], ["a side slope", 10, 0], ["a climb", 0, 14]] as const) {
+    it(`no boot comes through the skirt or apron at any step: ${where}`, async () => {
+      const s = await h.page.evaluate(([bank, rise]) => {
+        const w = window as Any;
+        const t = w.__three;
+        t.setMiles(100); t.preset("travel"); t.freezeAt(120);
+        const { Raycaster, Vector3 } = t.THREE;
+        const root = t.walkers[1].group;
+        const skirt = root.getObjectByName("skirt");
+        const cloth = w.__meshesUnder(root, "skirt");
+        const legs = ["shin_l", "shin_r"].flatMap((n) => w.__meshesUnder(root, n));
+        const ground = w.__plane(bank, rise);
+        const ray = new Raycaster();
+        const v = new Vector3();
+        const through: number[] = [];
+        let behind = 0;
+        for (let k = 0; k < 40; k++) {
+          w.__walkOn(ground, (k * 1.06) / 40);
+          const axis = skirt.getWorldPosition(new Vector3());
+          let hem = Infinity;
+          for (const m of cloth) for (let i = 0; i < m.geometry.attributes.position.count; i++) hem = Math.min(hem, v.fromBufferAttribute(m.geometry.attributes.position, i).applyMatrix4(m.matrixWorld).y);
+          let worst = 0;
+          for (const m of legs) for (let i = 0; i < m.geometry.attributes.position.count; i += 2) {
+            v.fromBufferAttribute(m.geometry.attributes.position, i).applyMatrix4(m.matrixWorld);
+            if (v.y < hem) continue; // bare below the skirt
+            const out = new Vector3(v.x - axis.x, 0, v.z - axis.z);
+            const reach = out.length();
+            out.normalize();
+            ray.set(new Vector3(axis.x + out.x * 2, v.y, axis.z + out.z * 2), out.clone().negate());
+            ray.far = 2;
+            const hit = ray.intersectObjects(cloth, false)[0];
+            if (!hit) continue;
+            behind++;
+            worst = Math.max(worst, hit.distance - (2 - reach));
+          }
+          if (worst > 0) through.push(k);
+        }
+        t.freezeAt(120);
+        return { through, behind };
+      }, [bank, rise]);
+      expect(s.behind).toBeGreaterThan(1000); // her legs really are in there
+      expect(s.through).toEqual([]);
+    }, 60000);
+  }
+
+  it("her face reads in every stretch: as bright as the man's, and clear of ink", async () => {
+    const rows = await h.page.evaluate(() => {
+      const t = (window as Any).__three;
+      const T = t.THREE;
+      const [W, H] = [800, 480];
+      const out: Array<{ miles: number; man: number; woman: number; seen: number[]; dark: number }> = [];
+      const heads = t.walkers.map((r: Any) => r.group.getObjectByName("head"));
+      const skin = heads.map((o: Any, who: number) => {
+        // Bare skin from the chin up, on the front of the head, in the figure's own colour.
+        const { position: p, normal: n, color: c } = o.geometry.attributes;
+        const paint = new Float32Array(p.count * 3);
+        for (let i = 0; i < p.count; i++) {
+          const pale = c.getZ(i) / c.getX(i); // skin: between hair or leather, and linen
+          if (c.getX(i) > 0.2 && pale > 0.15 && pale < 0.45 && p.getY(i) > 0.05 && n.getZ(i) < 0.2) paint[i * 3 + who] = 1;
+        }
+        const g = new T.BufferGeometry();
+        g.setIndex(o.geometry.index);
+        g.setAttribute("position", p);
+        g.setAttribute("color", new T.BufferAttribute(paint, 3));
+        return g;
+      });
+      const black = new T.MeshBasicMaterial({ color: 0, fog: false, side: T.DoubleSide, toneMapped: false });
+      const painted = new T.MeshBasicMaterial({ vertexColors: true, fog: false, toneMapped: false });
+      const target = new T.WebGLRenderTarget(W, H);
+      const ratio = t.renderer.getPixelRatio();
+      const size = t.renderer.getSize(new T.Vector2());
+      const resize = (w: number, h: number, r: number) => { for (const o of [t.renderer, t.composer]) { o.setPixelRatio(r); o.setSize(w, h); } };
+      resize(W, H, 1);
+      for (const miles of [150, 390, 530, 730, 970, 1250, 1550, 1720]) {
+        t.setMiles(miles); t.preset("travel"); t.freezeAt(120);
+        // The two of them, the land and the sky: no bush, wagon or wagon's shadow.
+        const caravan = t.wagon.group.parent;
+        const keep = new Set([caravan, t.sky.group, t.terrain.group, t.sun.target]);
+        const hidden = [...t.scene.children.filter((o: Any) => !o.isLight && !keep.has(o)), t.wagon.group, t.team.group].filter((o: Any) => o.visible);
+        for (const o of hidden) o.visible = false;
+        t.scene.updateMatrixWorld(true);
+        const mid = heads[0].getWorldPosition(new T.Vector3()).add(heads[1].getWorldPosition(new T.Vector3())).multiplyScalar(0.5);
+        mid.y += 0.1;
+        t.camera.fov = 30; t.camera.aspect = W / H; t.camera.updateProjectionMatrix();
+        t.camera.position.set(mid.x - 1.9, mid.y + 0.25, mid.z - 3);
+        t.camera.lookAt(mid);
+        t.renderOnce();
+        const shot = document.createElement("canvas");
+        shot.width = W; shot.height = H;
+        const ctx = shot.getContext("2d")!;
+        ctx.drawImage(t.renderer.domElement, 0, 0, W, H);
+        const px = ctx.getImageData(0, 0, W, H).data;
+        // The same view again with only the skin lit: which pixels are whose face.
+        const undo: Array<() => void> = [];
+        t.scene.traverseVisible((o: Any) => {
+          if (!o.isMesh && !o.isPoints && !o.isSprite && !o.isLine) return;
+          const { material, geometry } = o;
+          const who = heads.indexOf(o);
+          if (who < 0 && (!o.isMesh || material.transparent || o.name === "ink" || material.side === T.BackSide)) { undo.push(() => { o.visible = true; }); return; }
+          undo.push(() => { o.material = material; o.geometry = geometry; });
+          o.material = who < 0 ? black : painted;
+          if (who >= 0) o.geometry = skin[who];
+        });
+        const off: Any[] = [];
+        t.scene.traverseVisible((o: Any) => { if ((o.isMesh || o.isPoints || o.isSprite || o.isLine) && o.material !== black && o.material !== painted) off.push(o); });
+        for (const o of off) o.visible = false;
+        t.renderer.setRenderTarget(target);
+        t.renderer.setClearColor(0, 1);
+        t.renderer.clear();
+        t.renderer.render(t.scene, t.camera);
+        const mask = new Uint8Array(W * H * 4);
+        t.renderer.readRenderTargetPixels(target, 0, 0, W, H, mask);
+        t.renderer.setRenderTarget(null);
+        for (const f of undo) f();
+        for (const o of [...off, ...hidden]) o.visible = true;
+        const lit: number[][] = [[], []];
+        for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+          const m = ((H - 1 - y) * W + x) * 4;
+          const who = mask[m] > 128 ? 0 : mask[m + 1] > 128 ? 1 : -1;
+          const i = (y * W + x) * 4;
+          if (who >= 0) lit[who].push(0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]);
+        }
+        const mean = (a: number[]) => a.reduce((n, v) => n + v, 0) / a.length;
+        const man = mean(lit[0]);
+        out.push({ miles, man, woman: mean(lit[1]), seen: lit.map((a) => a.length), dark: lit[1].filter((v) => v < man * 0.6).length / lit[1].length });
+      }
+      target.dispose();
+      resize(size.x, size.y, ratio);
+      t.preset("travel"); t.freezeAt(120);
+      return out;
+    });
+    expect(rows).toHaveLength(8);
+    for (const r of rows) {
+      const said = JSON.stringify(r);
+      expect(Math.min(...r.seen), said).toBeGreaterThan(300);
+      expect(r.woman / r.man, said).toBeGreaterThanOrEqual(0.85);
+      expect(r.seen[1], said).toBeGreaterThan(1500); // it was 1,280 under a fringe of dark hair
+      expect(r.dark, said).toBeLessThan(0.02); // nor lines across it
+    }
+  }, 90000);
+
   it("the pole still joins the wagon to the yoke, up hill and down", async () => {
     const gaps = await h.page.evaluate(() => {
       const t = (window as Any).__three;
@@ -182,6 +433,26 @@ describe("hero models in the 3D world", () => {
     });
     expect(s.again).toEqual(s.a);
     expect(s.b).not.toEqual(s.a);
+  });
+
+  it("so do the feet and the skirt, which are bent vertex by vertex", async () => {
+    const s = await h.page.evaluate(() => {
+      const w = window as Any;
+      const t = w.__three;
+      t.setMiles(100); t.preset("travel");
+      const shape = (d: number) => {
+        t.freezeAt(d);
+        return [[t.team.group, "shin_fl"], [t.walkers[0].group, "shin_l"], [t.walkers[1].group, "shin_l"], [t.walkers[1].group, "skirt"]]
+          .map(([root, n]) => w.__meshesUnder(root, n).flatMap((m: Any) => Array.from(m.geometry.attributes.position.array as Float32Array)).join());
+      };
+      const a = shape(120.3);
+      const b = shape(120.6);
+      shape(640);
+      const c = shape(120.3);
+      return { again: c.map((v, i) => v === a[i]), moved: b.map((v, i) => v !== a[i]) };
+    });
+    expect(s.again).toEqual([true, true, true, true]);
+    expect(s.moved).toEqual([true, true, true, true]);
   });
 
   it("the caravan keeps its footprint on level ground", async () => {
@@ -299,4 +570,33 @@ describe("hero models that do not load", () => {
       } finally { await h.stop(); }
     }, 90000);
   }
+});
+
+describe("the built-in caravan on a phone", () => {
+  it("hunting stays inside 220 draw calls while no model file has loaded", async () => {
+    const h = await startHarness({ blockServiceWorkers: true, args: GPU_ARGS });
+    try {
+      const refused: string[] = [];
+      h.page.on("console", (m) => { if (m.text().includes("model not used")) refused.push(m.text()); });
+      await h.page.route(/assets\/models\/.*\.glb/, (r) => r.fulfill({ status: 404, body: "not found" }));
+      await boot(h, "gfx=low");
+      await expect.poll(() => refused.length, { timeout: 15000 }).toBe(4);
+      expect(await modelsInUse(h)).toEqual(["procedural", "procedural", "procedural"]);
+      for (const [width, height] of [[800, 480], [915, 412], [412, 915]]) {
+        await h.page.setViewportSize({ width, height });
+        const calls = await h.page.evaluate(() => {
+          const t = (window as Any).__three;
+          window.dispatchEvent(new Event("resize"));
+          return [120, 420, 1000].map((miles) => {
+            t.setMiles(miles); t.preset("hunting");
+            const most = Math.max(...[0, 60, 120, 200].map((d) => t.freezeAt(d).calls));
+            t.preset("travel");
+            return most;
+          });
+        });
+        expect(Math.min(...calls)).toBeGreaterThan(100);
+        expect(Math.max(...calls), `${width}x${height}: ${calls}`).toBeLessThanOrEqual(220);
+      }
+    } finally { await h.stop(); }
+  }, 90000);
 });

@@ -119,9 +119,10 @@ function outlineMaterial(width) {
     ]),
     vertexShader: `
       uniform float uWidth;
+      attribute vec4 color; // a: how much ink this part takes; 1 where not given
       void main() {
         gl_Position = projectionMatrix * modelViewMatrix *
-          vec4(position + normalize(normal) * uWidth, 1.0);
+          vec4(position + normalize(normal) * uWidth * color.a, 1.0);
       }`,
     fragmentShader: `
       #include <common>
@@ -154,7 +155,7 @@ function outlineMaterial(width) {
 function outlined(mesh, on = true, width = OUTLINE_WIDTH) {
   mesh.userData.ink = width;
   if (on && !mesh.userData.hull) {
-    const hull = new THREE.Mesh(mesh.geometry, outlineMaterial(width));
+    const hull = new THREE.Mesh(mesh.userData.inkGeometry || mesh.geometry, outlineMaterial(width));
     hull.name = 'ink';
     mesh.userData.hull = hull;
     mesh.add(hull);
@@ -172,6 +173,41 @@ function setInk(root, on) {
   }
 }
 
+// Draw calls are the phone budget, and a built-in rig is dozens of small parts.
+// Fuse every mesh under `parts` into one, in that group's own space: the colours
+// go into the vertices, and the ink hull covers only the parts marked for it.
+function fuse(parts, opts = {}, inkOn = true) {
+  parts.updateMatrixWorld(true);
+  const toLocal = new THREE.Matrix4().copy(parts.matrixWorld).invert();
+  const all = meshesOf(parts);
+  const join = (meshes) => {
+    const data = { position: [], normal: [], uv: [], color: [] };
+    const index = [];
+    for (const m of meshes) {
+      const g = m.geometry.clone().applyMatrix4(new THREE.Matrix4().multiplyMatrices(toLocal, m.matrixWorld));
+      const base = data.position.length / 3;
+      for (const i of g.index.array) index.push(base + i);
+      for (const k of ['position', 'normal', 'uv']) for (const v of g.attributes[k].array) data[k].push(v);
+      const { r, g: gr, b } = m.material.color;
+      for (let i = 0; i < g.attributes.position.count; i++) data.color.push(r, gr, b);
+    }
+    const out = new THREE.BufferGeometry();
+    out.setIndex(index);
+    for (const [k, v] of Object.entries(data)) out.setAttribute(k, new THREE.Float32BufferAttribute(v, k === 'uv' ? 2 : 3));
+    return out;
+  };
+  const mesh = shadowed(new THREE.Mesh(join(all), toon(0xffffff, { vertexColors: true, ...opts })));
+  const inked = all.filter((m) => m.userData.ink);
+  if (inked.length) {
+    if (inked.length < all.length) mesh.userData.inkGeometry = join(inked);
+    outlined(mesh, inkOn, inked[0].userData.ink);
+  }
+  for (const m of all) m.geometry.dispose();
+  parts.clear();
+  parts.add(mesh);
+  return mesh;
+}
+
 // ── Spoked wheel: iron tyre + hub + spokes, ironwork dark, wood spokes ──
 // The tyre carries a warm emissive floor and the hub a small brass cap (§A7):
 // the only surfaces on the wagon bright enough to give the bloom pass work
@@ -185,15 +221,17 @@ function makeWheel(radius, outline = true) {
   g.add(rim);
   const hub = outlined(shadowed(new THREE.Mesh(
     new THREE.CylinderGeometry(radius * 0.16, radius * 0.16, radius * 0.22, 10), toon(C.woodDark),
-  )), outline);
+  )), false);
   hub.rotation.x = Math.PI / 2;
-  g.add(hub);
-  const capMat = toon(0xd9b26a, { emissive: 0xffcf7a, emissiveIntensity: 1.4 });
+  const wood = new THREE.Group();
+  wood.add(hub);
+  const caps = new THREE.Group();
+  const capMat = toon(0xd9b26a);
   const capGeo = new THREE.SphereGeometry(radius * 0.06, 8, 6);
   for (const s of [-1, 1]) {
     const cap = new THREE.Mesh(capGeo, capMat);
     cap.position.z = s * radius * 0.13; // clear of the hub barrel, or it is buried
-    g.add(cap);
+    caps.add(cap);
   }
   const spokeMat = toon(C.woodLight);
   for (let i = 0; i < 10; i++) {
@@ -206,8 +244,11 @@ function makeWheel(radius, outline = true) {
       Math.cos(spoke.rotation.z) * radius * 0.46,
       0,
     );
-    g.add(spoke);
+    wood.add(spoke);
   }
+  fuse(wood, {}, outline);
+  fuse(caps, { emissive: 0xffcf7a, emissiveIntensity: 1.4 });
+  g.add(wood, caps);
   return g;
 }
 
@@ -227,11 +268,13 @@ export function createWagon({ textures, outline = true } = {}) {
   const bed = outlined(shadowed(new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.9, 1.7), woodMat)), outline);
   bed.position.y = 1.35;
   group.add(bed);
+  const plain = new THREE.Group(); // everything in a flat colour, fused below
+  group.add(plain);
   const boardMat = toon(C.woodDark);
   for (const s of [-1, 1]) {
     const rail = shadowed(new THREE.Mesh(new THREE.BoxGeometry(3.5, 0.1, 0.08), boardMat));
     rail.position.set(0, 1.84, s * 0.88);
-    group.add(rail);
+    plain.add(rail);
   }
 
   // Canvas bonnet: open half-cylinder, slightly flared at both ends (classic
@@ -245,12 +288,12 @@ export function createWagon({ textures, outline = true } = {}) {
   bonnet.material.side = THREE.DoubleSide;
   group.add(bonnet);
   // Dark interior discs at the openings so you don't see through the wagon.
-  const holeMat = new THREE.MeshBasicMaterial({ color: 0x14100a });
+  const holeMat = toon(0x14100a);
   for (const s of [-1, 1]) {
     const cap = new THREE.Mesh(new THREE.CircleGeometry(0.92, 18, 0, Math.PI), holeMat);
     cap.position.set(s * 1.64, 1.95, 0);
     cap.rotation.y = s > 0 ? -Math.PI / 2 : Math.PI / 2;
-    group.add(cap);
+    plain.add(cap);
   }
 
   // Undercarriage: two axles + reach beam
@@ -259,17 +302,18 @@ export function createWagon({ textures, outline = true } = {}) {
     const axle = shadowed(new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 2.0, 8), axleMat));
     axle.rotation.x = Math.PI / 2;
     axle.position.set(x, 0.62, 0);
-    group.add(axle);
+    plain.add(axle);
   }
   const reach = shadowed(new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.09, 0.12), axleMat));
   reach.position.y = 0.62;
-  group.add(reach);
+  plain.add(reach);
 
   // Tongue socket. The tongue is hinged here and rises or falls with the team,
   // so the pole and the yoke belong to createOxTeam (see hitchPoint).
   const tongue = shadowed(new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.09, 0.12), axleMat));
   tongue.position.set(-1.62, 0.6, 0);
-  group.add(tongue);
+  plain.add(tongue);
+  fuse(plain);
 
   // Side barrel + rear lantern (emissive — bloom supplies the glow).
   const barrel = shadowed(new THREE.Mesh(
@@ -389,8 +433,9 @@ export function createWagon({ textures, outline = true } = {}) {
 
 // ── Authored animals and people ──────────────────────────────────────────────
 // The .glb files carry shapes and joints, never motion: limbs are posed here, as
-// a pure function of distance, by placing each foot and bending the leg to reach
-// it. Everything below works in the walker's own side view, [forward, up].
+// a pure function of distance, by placing each foot flat on the ground under it and
+// bending the leg to reach its ankle. Everything below works in the walker's own
+// side view, [forward, up].
 
 const flat = () => 0;
 const turn2 = ([f, u], a) => [f * Math.cos(a) - u * Math.sin(a), f * Math.sin(a) + u * Math.cos(a)];
@@ -416,7 +461,9 @@ function needNodes(root, what, names) {
 // Read a two-bone leg off the rest pose. forward(v) picks the forward coordinate
 // and `axis` is the rotation that swings a hanging limb forward when positive.
 // The lower segment must stand on y = 0: that is what puts feet on the ground.
-function measureLeg(root, upper, lower, forward, axis, what) {
+// `ankle` is the height the foot turns about; the file has no joint there (it
+// would cost a draw call a foot), so the vertices below it are turned here.
+function measureLeg(root, upper, lower, forward, axis, ankle, what) {
   root.updateMatrixWorld(true);
   const toRoot = new THREE.Matrix4().copy(root.matrixWorld).invert();
   const v = new THREE.Vector3();
@@ -424,62 +471,234 @@ function measureLeg(root, upper, lower, forward, axis, what) {
   const [hf, hu, hp] = at(upper);
   const side = axis === 'x' ? hp.x : hp.z;
   const [kf, ku] = at(lower);
-  let low = Infinity;
-  const sole = [];
+  let low = Infinity, half = 0;
+  const sole = [], shaft = [];
   for (const m of meshesOf(lower)) {
     const pos = m.geometry.attributes.position;
     const mat = new THREE.Matrix4().multiplyMatrices(toRoot, m.matrixWorld);
     for (let i = 0; i < pos.count; i++) {
       v.fromBufferAttribute(pos, i).applyMatrix4(mat);
       low = Math.min(low, v.y);
-      if (v.y < 0.02) sole.push(forward(v));
+      if (v.y < 0.02) { sole.push(forward(v)); half = Math.max(half, Math.abs((axis === 'x' ? v.x : v.z) - side)); }
+      if (Math.abs(v.y - ankle - 0.04) < 0.025) shaft.push(forward(v));
     }
   }
   if (!(Math.abs(low) < 0.03)) throw new Error(`${what} model: ${lower.name} does not stand on the ground`);
+  if (!shaft.length) throw new Error(`${what} model: ${lower.name} has no ankle`);
   const heel = Math.min(...sole);
   const toe = Math.max(...sole);
-  const foot = (heel + toe) / 2;
+  const af = (Math.min(...shaft) + Math.max(...shaft)) / 2;
   const a = [kf - hf, ku - hu];
-  const b = [foot - kf, -ku];
+  const b = [af - kf, ankle - ku];
   if (!(Math.hypot(...a) > 0.05 && Math.hypot(...b) > 0.05)) throw new Error(`${what} model: ${upper.name} has no length`);
   return {
-    upper, lower, axis, side, hip: [hf, hu], foot, a, b, l1: Math.hypot(...a), l2: Math.hypot(...b),
-    heel: [heel - kf, -ku], toe: [toe - kf, -ku], halfSole: (toe - heel) / 2, restF: upper.position[axis === 'x' ? 'z' : 'x'],
+    upper, lower, axis, side, hip: [hf, hu], foot: (heel + toe) / 2, a, b, l1: Math.hypot(...a), l2: Math.hypot(...b),
+    ankle: [af, ankle], halfSole: (toe - heel) / 2, halfWidth: half, restF: upper.position[axis === 'x' ? 'z' : 'x'],
+    joint: axis === 'x' ? new THREE.Vector3(0, ankle - ku, kf - af) : new THREE.Vector3(af - kf, ankle - ku, 0),
+    turned: new THREE.Quaternion(), heel: kf - heel, // the heel's place along the lower leg's own z
+    skins: meshesOf(lower).map((m) => footSkin(m, ankle - ku)),
   };
 }
 
-// Bend one leg so its sole centre reaches `foot`. `knee` is +1 when the joint
-// folds forward, -1 when it folds back (a hock). Returns the lower segment's tilt.
-function reachLeg(leg, hip, foot, knee, bodyPitch) {
-  const d = [foot[0] - hip[0], foot[1] - hip[1]];
+// The part of a lower leg that turns with the foot: all of it below the ankle,
+// fading to none a little above. The leg gets its own copy of those two buffers.
+const ANKLE_BLEND = 0.035;
+function footSkin(mesh, y) {
+  const g = mesh.geometry.clone();
+  mesh.geometry = g;
+  const { position, normal } = g.attributes;
+  position.setUsage(THREE.DynamicDrawUsage);
+  normal.setUsage(THREE.DynamicDrawUsage);
+  const which = [], weight = [], rest = [], restN = [];
+  for (let i = 0; i < position.count; i++) {
+    const t = clamp((y + ANKLE_BLEND - position.getY(i)) / (2 * ANKLE_BLEND), 0, 1);
+    if (!t) continue;
+    which.push(i);
+    weight.push(t * t * (3 - 2 * t));
+    rest.push(new THREE.Vector3().fromBufferAttribute(position, i));
+    restN.push(new THREE.Vector3().fromBufferAttribute(normal, i));
+  }
+  g.computeBoundingSphere();
+  g.boundingSphere.radius += 0.12; // wherever the foot turns
+  return { position, normal, which, weight, rest, restN };
+}
+
+// Turn the foot by q about its ankle, in the lower leg's own space.
+const _fv = new THREE.Vector3(), _fw = new THREE.Vector3();
+function turnFoot(leg, q) {
+  for (const { position, normal, which, weight, rest, restN } of leg.skins) {
+    for (let k = 0; k < which.length; k++) {
+      _fv.subVectors(rest[k], leg.joint).applyQuaternion(q).add(leg.joint);
+      _fv.lerpVectors(rest[k], _fv, weight[k]);
+      position.setXYZ(which[k], _fv.x, _fv.y, _fv.z);
+      _fw.copy(restN[k]).applyQuaternion(q);
+      _fw.lerpVectors(restN[k], _fw, weight[k]).normalize();
+      normal.setXYZ(which[k], _fw.x, _fw.y, _fw.z);
+    }
+    position.needsUpdate = true;
+    normal.needsUpdate = true;
+  }
+}
+
+// Stand a foot on the ground under it. `at` is where the middle of a level sole
+// goes, `pitch` lifts the heel (-) or the toe (+) about the other end, `lift`
+// raises the whole foot, `mirror` is -1 for a model shown mirror-image. Returns
+// where that puts the ankle, and which way the foot points in the model's space.
+const UP = new THREE.Vector3(0, 1, 0);
+const _sole = new THREE.Vector3();
+function standFoot(leg, at, pitch, lift, ground, mirror = 1) {
+  const { halfSole: l, halfWidth: w, axis } = leg;
+  const side = leg.side * mirror;
+  const [fore, aft, right, left] = [ground(at + l, side), ground(at - l, side), ground(at, side + w), ground(at, side - w)];
+  const slope = (fore - aft) / (2 * l);
+  const bank = ((right - left) / (2 * w)) * mirror;
+  const normal = axis === 'x' ? new THREE.Vector3(-bank, 1, slope) : new THREE.Vector3(-slope, 1, -bank);
+  const face = new THREE.Quaternion().setFromUnitVectors(UP, normal.normalize());
+  // On the ground, half a sole along the slope from the middle.
+  const end = pitch < 0 ? 1 : -1;
+  const run = l / Math.hypot(1, slope);
+  const pivot = [at + end * run, (fore + aft + right + left) / 4 + end * run * slope];
+  face.multiply(_turn.setFromAxisAngle(AXES[axis], pitch));
+  // From that end of the sole up to the ankle.
+  const f = leg.ankle[0] - (leg.foot + end * l);
+  if (axis === 'x') _sole.set(0, leg.ankle[1], -f); else _sole.set(f, leg.ankle[1], 0);
+  _sole.applyQuaternion(face);
+  // The ankle stays over the foot's own line, so the sole slides across the bank.
+  const across = axis === 'x' ? _sole.x : _sole.z;
+  return { ankle: [pivot[0] + (axis === 'x' ? -_sole.z : _sole.x), pivot[1] + _sole.y - bank * across + lift], face };
+}
+const AXES = { x: new THREE.Vector3(1, 0, 0), z: new THREE.Vector3(0, 0, 1) };
+const _turn = new THREE.Quaternion();
+
+// Bend one leg so its ankle reaches `ankle`, and point its foot along `face`.
+// `knee` is +1 when the joint folds forward, -1 when it folds back (a hock).
+function reachLeg(leg, hip, { ankle, face }, knee, bodyPitch) {
+  const d = [ankle[0] - hip[0], ankle[1] - hip[1]];
   const len = clamp(Math.hypot(...d), Math.abs(leg.l1 - leg.l2) + 0.01, (leg.l1 + leg.l2) * 0.9995);
   const open = Math.acos(clamp((leg.l1 ** 2 + len ** 2 - leg.l2 ** 2) / (2 * leg.l1 * len), -1, 1));
-  const up = angleOf(d) + knee * open;
   const at = angleOf(d);
+  const up = at + knee * open;
   const low = angleOf([len * Math.sin(at) - leg.l1 * Math.sin(up), -len * Math.cos(at) + leg.l1 * Math.cos(up)]);
   const upTurn = up - angleOf(leg.a);
   const lowTurn = low - angleOf(leg.b);
   leg.upper.rotation[leg.axis] = upTurn - bodyPitch;
   leg.lower.rotation[leg.axis] = lowTurn - upTurn;
-  return lowTurn;
+  turnFoot(leg, leg.turned.setFromAxisAngle(AXES[leg.axis], -lowTurn).multiply(face));
+}
+
+// ── The skirt ── hangs from the waist and is pushed out by whatever part of her
+// legs would come through it. Each lower leg is a few balls, taken from its mesh.
+function legBalls(leg) {
+  const slices = new Map();
+  const v = new THREE.Vector3();
+  for (const m of meshesOf(leg.lower)) {
+    const pos = m.geometry.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i);
+      // The boot in four along its length, the shin in slices up its height.
+      const foot = v.y < leg.joint.y;
+      const key = foot ? `f${clamp(Math.floor((leg.heel - v.z) / leg.halfSole * 2), 0, 3)}` : `s${Math.floor((v.y - leg.joint.y) / 0.07)}`;
+      if (!slices.has(key)) slices.set(key, { foot, pts: [] });
+      slices.get(key).pts.push(v.clone());
+    }
+  }
+  return [...slices.values()].map(({ foot, pts }) => {
+    const box = new THREE.Box3().setFromPoints(pts);
+    const at = box.getCenter(new THREE.Vector3());
+    return { foot, at, r: Math.max(...pts.map((p) => p.distanceTo(at))) };
+  });
+}
+
+const CLOTH_GAP = 0.03;
+function makeSkirt(node, legs) {
+  const balls = legs.map(legBalls);
+  const now = balls.flat().map(() => ({ at: new THREE.Vector3(), r: 0, push: 0 }));
+  const m = new THREE.Matrix4();
+  let top = -Infinity, hem = Infinity;
+  const sheets = meshesOf(node).map((mesh) => {
+    mesh.geometry = mesh.geometry.clone();
+    const pos = mesh.geometry.attributes.position;
+    pos.setUsage(THREE.DynamicDrawUsage);
+    mesh.geometry.computeBoundingSphere();
+    mesh.geometry.boundingSphere.radius += 0.3;
+    const verts = Array.from({ length: pos.count }, (_, i) => {
+      const [x, y, z] = [pos.getX(i), pos.getY(i), pos.getZ(i)];
+      const r = Math.hypot(x, z);
+      top = Math.max(top, y); hem = Math.min(hem, y);
+      return { x: x / r, z: z / r, y, r };
+    });
+    return { pos, verts };
+  });
+  // A fold keeps a little of its depth where the cloth is stretched over a leg.
+  const mean = new Map();
+  for (const { verts } of sheets) for (const v of verts) {
+    const k = v.y.toFixed(2);
+    const e = mean.get(k) || mean.set(k, [0, 0]).get(k);
+    e[0] += v.r; e[1]++;
+  }
+  for (const { verts } of sheets) for (const v of verts) { const [sum, n] = mean.get(v.y.toFixed(2)); v.fold = CLOTH_GAP + 0.35 * (v.r - sum / n); }
+
+  // floor(x, z): the ground in the skirt's own space.
+  return function drape(floor) {
+    let k = 0;
+    legs.forEach((leg, i) => {
+      leg.upper.updateMatrix(); leg.lower.updateMatrix();
+      m.multiplyMatrices(leg.upper.matrix, leg.lower.matrix);
+      for (const { foot, at, r } of balls[i]) {
+        _fv.copy(at);
+        if (foot) _fv.sub(leg.joint).applyQuaternion(leg.turned).add(leg.joint);
+        _fv.applyMatrix4(m).sub(node.position);
+        // Below the hem a boot is free; the cloth takes it up as it rises past.
+        const t = clamp((_fv.y + r - hem + 0.03) / 0.03, 0, 1);
+        const b = now[k++];
+        b.at.copy(_fv);
+        b.r = r;
+        b.push = _fv.y < top - 0.05 ? t * t * (3 - 2 * t) : 0;
+      }
+    });
+    for (const { pos, verts } of sheets) {
+      for (let i = 0; i < verts.length; i++) {
+        const v = verts[i];
+        let r = v.r;
+        for (const b of now) {
+          if (!b.push) continue;
+          const out = (b.at.x * v.x + b.at.z * v.z + b.r + v.fold) * Math.min(1, (top - v.y) / (top - b.at.y));
+          if (out > v.r) r = Math.max(r, v.r + (out - v.r) * b.push);
+        }
+        pos.setXYZ(i, v.x * r, Math.max(v.y, floor(v.x * r, v.z * r) + 0.02), v.z * r);
+      }
+      pos.needsUpdate = true;
+    }
+  };
+}
+
+// A value through a stride: [phase, value] keys, eased from one to the next.
+function keyed(keys, p) {
+  let i = 1;
+  while (i < keys.length - 1 && p > keys[i][0]) i++;
+  const [[p0, v0], [p1, v1]] = [keys[i - 1], keys[i]];
+  const t = clamp((p - p0) / (p1 - p0), 0, 1);
+  return v0 + (v1 - v0) * t * t * (3 - 2 * t);
 }
 
 // How far the hips must sink before the leg can reach that foot.
-function shortfall(leg, hip, foot) {
-  const reach = (leg.l1 + leg.l2) * 0.998;
-  const df = foot[0] - hip[0];
-  return hip[1] - foot[1] - Math.sqrt(Math.max(reach * reach - df * df, 0));
+function shortfall(leg, hip, { ankle }, straight = 0.998) {
+  const reach = (leg.l1 + leg.l2) * straight;
+  const df = ankle[0] - hip[0];
+  return hip[1] - ankle[1] - Math.sqrt(Math.max(reach * reach - df * df, 0));
 }
 
-// One toon material for the whole figure: the colour is in the vertices. A model
+// One toon material for each the file has: the colour is in the vertices. A model
 // without vertex colour keeps its own flat colour, as the wagon's plain parts do.
+// An open sheet (the skirt) casts its shadow from one face only: with both faces
+// casting it shades itself in stripes.
 function dressFigure(root, inkWidth, inkOn, recolor) {
   const made = new Map();
   for (const m of meshesOf(root)) {
     const src = [].concat(m.material)[0];
     const painted = !!m.geometry.attributes.color;
     const key = `${src.uuid}:${painted}`;
-    if (!made.has(key)) made.set(key, painted ? toon(0xffffff, { vertexColors: true }) : toon(src.color ? src.color.getHex() : C.oxBrown));
+    if (!made.has(key)) made.set(key, painted ? toon(0xffffff, { vertexColors: true, side: src.side, shadowSide: src.side === THREE.DoubleSide ? THREE.FrontSide : null }) : toon(src.color ? src.color.getHex() : C.oxBrown, { side: src.side }));
     m.material = made.get(key);
     if (recolor && painted) m.geometry = recolor(m.geometry);
     shadowed(m);
@@ -527,6 +746,7 @@ export function createOxTeam({ outline = true } = {}) {
     bow.rotation.set(Math.PI, Math.PI / 2, 0); // open side up, loop under the neck
     yoke.add(bow);
   }
+  fuse(yoke);
   group.add(yoke);
   // Built-in pole: runs +X from the wagon's hitch.
   let pole = shadowed(new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.05, 1.75, 8), toon(C.woodLight)));
@@ -616,6 +836,7 @@ export function createOxTeam({ outline = true } = {}) {
 
 // ── Ox: draft silhouette (hump, dewlap, long muzzle, thick horns, short legs) ──
 const OX_INK = 0.02;
+const FETLOCK = 0.13; // the hoof turns about this height (scripts/blender/ox.py)
 
 export function createOx({ tint = 0, outline = true } = {}) {
   const group = new THREE.Group();
@@ -631,37 +852,39 @@ export function createOx({ tint = 0, outline = true } = {}) {
   const creamMat = toon(C.oxCream, hideOpts);
 
   // Longer barrel, lower to ground — draft proportions not dairy sausage.
-  const body = outlined(shadowed(new THREE.Mesh(new THREE.CapsuleGeometry(0.48, 1.08, 6, 12), bodyMat)), outline);
+  const trunk = new THREE.Group();
+  group.add(trunk);
+  const body = outlined(shadowed(new THREE.Mesh(new THREE.CapsuleGeometry(0.48, 1.08, 6, 12), bodyMat)), false);
   body.rotation.z = Math.PI / 2;
   body.position.y = 0.88;
-  group.add(body);
+  trunk.add(body);
   // Shoulder hump — the silhouette cue that says draft ox, not generic cow.
-  const hump = outlined(shadowed(new THREE.Mesh(new THREE.SphereGeometry(0.40, 10, 8), bodyMat)), outline);
+  const hump = outlined(shadowed(new THREE.Mesh(new THREE.SphereGeometry(0.40, 10, 8), bodyMat)), false);
   hump.scale.set(1.05, 0.95, 0.95);
   hump.position.set(0.42, 1.22, 0);
-  group.add(hump);
+  trunk.add(hump);
   // Cream belly patch
   const belly = shadowed(new THREE.Mesh(new THREE.CapsuleGeometry(0.34, 0.88, 5, 10), creamMat));
   belly.rotation.z = Math.PI / 2;
   belly.position.y = 0.68;
-  group.add(belly);
+  trunk.add(belly);
   // Dewlap under neck — mass that reads at distance
   const dewlap = shadowed(new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 6), bodyMat));
   dewlap.scale.set(1.4, 0.7, 0.55);
   dewlap.position.set(0.72, 0.72, 0);
-  group.add(dewlap);
+  trunk.add(dewlap);
 
   // Neck bridging shoulder to head — heads floating off bodies read broken.
-  const neck = outlined(shadowed(new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.34, 0.28), bodyMat)), outline);
+  const neck = outlined(shadowed(new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.34, 0.28), bodyMat)), false);
   neck.position.set(0.78, 0.98, 0);
   neck.rotation.z = -0.38;
-  group.add(neck);
+  trunk.add(neck);
 
   // Head: longer muzzle, ear nubs, eye pits, cream blaze, thick curved horns.
   const head = new THREE.Group();
-  const skull = outlined(shadowed(new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.34, 0.30), bodyMat)), outline);
+  const skull = outlined(shadowed(new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.34, 0.30), bodyMat)), false);
   head.add(skull);
-  const muzzle = outlined(shadowed(new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.22, 0.24), creamMat)), outline);
+  const muzzle = outlined(shadowed(new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.22, 0.24), creamMat)), false);
   muzzle.position.set(0.30, -0.08, 0);
   head.add(muzzle);
   // Face blaze (tint variants keep cream)
@@ -701,10 +924,10 @@ export function createOx({ tint = 0, outline = true } = {}) {
   const tail = shadowed(new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.05, 0.65, 6), darkMat));
   tail.position.set(-0.95, 0.78, 0);
   tail.rotation.z = 0.4;
-  group.add(tail);
+  trunk.add(tail);
   const tuft = shadowed(new THREE.Mesh(new THREE.SphereGeometry(0.07, 6, 6), darkMat));
   tuft.position.set(-1.18, 0.52, 0);
-  group.add(tuft);
+  trunk.add(tuft);
 
   // Legs: shorter, thicker draft legs; diagonal pairs (FL+RR vs FR+RL).
   const legs = [];
@@ -713,11 +936,13 @@ export function createOx({ tint = 0, outline = true } = {}) {
     [0.48, -0.24, Math.PI], [-0.52, 0.24, Math.PI],
   ]) {
     const leg = new THREE.Group();
-    const upper = outlined(shadowed(new THREE.Mesh(new THREE.CylinderGeometry(0.10, 0.08, 0.36, 8), bodyMat)), outline);
-    upper.position.y = -0.18;
+    const upper = new THREE.Group();
+    const thigh = outlined(shadowed(new THREE.Mesh(new THREE.CylinderGeometry(0.10, 0.08, 0.36, 8), bodyMat)), false);
+    thigh.position.y = -0.18;
+    upper.add(thigh);
     leg.add(upper);
     const lower = new THREE.Group();
-    const shin = outlined(shadowed(new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.055, 0.32, 8), darkMat)), outline);
+    const shin = outlined(shadowed(new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.055, 0.32, 8), darkMat)), false);
     shin.position.y = -0.16;
     lower.add(shin);
     const hoof = shadowed(new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.09, 0.15), toon(0x241a10)));
@@ -728,7 +953,9 @@ export function createOx({ tint = 0, outline = true } = {}) {
     leg.position.set(x, 0.78, z);
     group.add(leg);
     legs.push({ leg, lower, pairPhase });
+    for (const part of [upper, lower]) fuse(part, hideOpts, outline);
   }
+  for (const part of [trunk, head]) fuse(part, hideOpts, outline);
 
   const builtIn = new THREE.Group();
   builtIn.add(...group.children);
@@ -752,11 +979,14 @@ export function createOx({ tint = 0, outline = true } = {}) {
       lower.rotation.z = Math.max(0, -swing) * 0.9;
     }
     head.position.y = 0.92 + Math.sin(cycle * 2) * 0.025;
-    body.position.y = 0.88 + Math.abs(Math.sin(cycle)) * 0.02;
+    trunk.position.y = Math.abs(Math.sin(cycle)) * 0.02;
     const front = ground(0.48, 0);
     const back = ground(-0.52, 0);
     bodyAt = { f: 0, u: (front + back) / 2, pitch: Math.atan2(front - back, 1) };
-    builtIn.position.y = bodyAt.u;
+    // Down by what the straightest leg leaves under its hoof (it hangs 0.055 clear
+    // when square, and loses height as it swings).
+    const swing = still ? 0 : Math.abs(Math.sin(cycle)) * MAX_SWING;
+    builtIn.position.y = bodyAt.u - 0.055 - 0.725 * (1 - Math.cos(swing));
     builtIn.rotation.z = bodyAt.pitch;
   }
 
@@ -766,6 +996,9 @@ export function createOx({ tint = 0, outline = true } = {}) {
   // hang in the air on a slope.
   const WALK = { stride: 1.36, planted: 0.63, lift: 0.13 };
   const BEAT = { hl: 0, fl: 0.23, hr: 0.5, fr: 0.73 };
+  // Flat while it carries weight, rolling off the toe at the end, folded back in
+  // the air. Degrees; two hooves are flat on the ground at every moment.
+  const HOOF = [[0.56, 0], [0.76, -52], [0.94, 4], [1, 0]];
   const STANCE = { hl: -0.05, fl: 0.03, hr: 0.06, fr: -0.04 }; // standing still, never square
   const PIVOT = 0.95; // the trunk tips about its own middle, not about the ground
   function poseModel(dist, ground, still) {
@@ -786,6 +1019,7 @@ export function createOx({ tint = 0, outline = true } = {}) {
       const p = (((cycle - BEAT[tag]) % 1) + 1) % 1;
       let step = STANCE[tag];
       let lift = 0;
+      const roll = still ? 0 : radians(keyed(HOOF, p));
       if (!still) {
         if (p < WALK.planted) step = reach * (0.5 - p / WALK.planted);
         else {
@@ -799,17 +1033,12 @@ export function createOx({ tint = 0, outline = true } = {}) {
       leg.upper.position.x = leg.restF + glide;
       const [hf, hu] = turn2([leg.hip[0] + glide, leg.hip[1]], pitch);
       const at = leg.foot + step;
-      return { leg, knee: tag[0] === 'f' ? 1 : -1, hip: [f + hf, hu], foot: [at, ground(at, leg.side * mirror) + lift], lift };
+      return { leg, knee: tag[0] === 'f' ? 1 : -1, hip: [f + hf, hu], foot: standFoot(leg, at, roll, lift, ground, mirror) };
     });
     const hipAt = (s) => [s.hip[0], s.hip[1] + u];
-    // A tilted hoof stands on its toe or its heel, whichever meets the hill first.
-    for (const s of plan) {
-      const tilt = reachLeg(s.leg, hipAt(s), s.foot, s.knee, pitch);
-      const [df, du] = [s.leg.halfSole * Math.cos(tilt), s.leg.halfSole * Math.sin(tilt)];
-      const z = s.leg.side * mirror;
-      s.foot[1] = s.lift + Math.max(ground(s.foot[0] + df, z) - du, ground(s.foot[0] - df, z) + du);
-    }
-    u -= clamp(Math.max(...plan.map((s) => shortfall(s.leg, hipAt(s), s.foot))), 0, 0.35);
+    // On a hill it goes with bent legs, or the trunk would heave at every step.
+    const crouch = still ? 0 : Math.abs(pitch) * 0.35;
+    u -= clamp(Math.max(crouch, ...plan.map((s) => shortfall(s.leg, hipAt(s), s.foot))), 0, 0.35);
     for (const s of plan) reachLeg(s.leg, hipAt(s), s.foot, s.knee, pitch);
 
     trunk.position.set(f, u, 0);
@@ -836,7 +1065,7 @@ export function createOx({ tint = 0, outline = true } = {}) {
     readModel(root) {
       const nodes = needNodes(root, 'ox', ['body', 'head', 'tail', ...['fl', 'fr', 'hl', 'hr'].flatMap((t) => [`leg_${t}`, `shin_${t}`])]);
       const feet = {};
-      for (const t of ['fl', 'fr', 'hl', 'hr']) feet[t] = measureLeg(root, nodes[`leg_${t}`], nodes[`shin_${t}`], (v) => v.x, 'z', 'ox');
+      for (const t of ['fl', 'fr', 'hl', 'hr']) feet[t] = measureLeg(root, nodes[`leg_${t}`], nodes[`shin_${t}`], (v) => v.x, 'z', FETLOCK, 'ox');
       return { root, body: nodes.body, head: nodes.head, tail: nodes.tail, legs: feet, mirror: tint ? -1 : 1 };
     },
     useModel(next) {
@@ -858,12 +1087,17 @@ export function createOx({ tint = 0, outline = true } = {}) {
 
 // ── Pioneer: shoulders, neck, hat/skirt mass — not stick figure ──
 const FOLK_INK = 0.014;
+const ANKLE = 0.12; // the boot turns about this height (scripts/blender/pioneer.py)
 
-// A walking person's hip and knee through one stride, in degrees, sampled every
-// tenth from heel strike (standard gait-lab curves, hip opened up a little so the
-// stride reads at the travel camera's distance).
+// A walking person's hip through one stride, in degrees, sampled every tenth from
+// heel strike (a standard gait-lab curve, opened up a little so the stride reads
+// at the travel camera's distance). The arms swing by it.
 const HIP_CURVE = [27, 23, 14, 4, -6, -13, -8, 11, 25, 30];
-const KNEE_CURVE = [3, 14, 15, 9, 5, 11, 36, 61, 50, 16];
+// The boot lands on its heel, stands flat, and rolls off the toe. One foot is flat
+// before the other starts to roll, so there is always one square on the ground.
+const LEAVES = 0.62; // how much of the stride a foot is down
+const AHEAD = 0.27; // where it lands, in strides ahead of the hip
+const boot = (back) => [[0, 5], [0.03, 0], [0.53, 0], [0.71, -back], [0.86, 0], [0.94, 8], [1, 5]];
 const radians = (deg) => (deg * Math.PI) / 180;
 
 // Smooth periodic read of a ten-point curve at phase p.
@@ -995,37 +1229,34 @@ export function createPioneer({ hat = 'felt', dress = false, outline = true } = 
     headG.rotation.y = Math.sin(cycle) * 0.04;
   }
 
-  // The authored walker: hips and knees follow the gait curves, the trunk rides
-  // at whatever height puts the lower foot on the ground, and on a slope each
-  // leg is bent again so both feet meet the hill.
-  // Each stride length is the one that keeps the planted foot from sliding.
-  const WALK = dress ? { stride: 1.06, swing: 0.80, knee: 1.2, arms: 0.55 } : { stride: 1.42, swing: 1, knee: 1, arms: 0.95 };
+  // The authored walker: each foot is put on the ground and left there while the
+  // body passes over it, then lifted through to the next step; the trunk rides
+  // as high as both legs can reach.
+  const WALK = dress
+    ? { stride: 1.06, lift: 0.025, boot: boot(24), arms: 0.55, crouch: 0.3 } // small steps, boots low under the hem
+    : { stride: 1.34, lift: 0.045, boot: boot(42), arms: 0.95, crouch: 0.55 };
   function poseModel(dist, ground, still) {
-    const { body: trunk, head: skull, skirt: gown, legs: feet, arms } = rig;
+    const { body: trunk, head: skull, drape, legs: feet, arms } = rig;
     const cycle = dist / WALK.stride;
-    const swing = still ? 0 : WALK.swing;
-    let low = Infinity;
     const plan = feet.map((leg, i) => {
-      const p = cycle + i * 0.5;
-      const thigh = gaitCurve(HIP_CURVE, p) * swing;
-      const shin = thigh - gaitCurve(KNEE_CURVE, p) * swing * WALK.knee;
-      const k = turn2(leg.a, thigh);
-      const from = (v) => { const q = turn2(v, shin); return [leg.hip[0] + k[0] + q[0], leg.hip[1] + k[1] + q[1]]; };
-      const ends = [from(leg.heel), from(leg.toe)];
-      low = Math.min(low, ends[0][1], ends[1][1]);
-      return { leg, hip: leg.hip, foot: from(leg.b), ends };
+      const p = (((cycle + i * 0.5) % 1) + 1) % 1;
+      let step = AHEAD - p; // in strides: a foot on the ground goes back as fast as the body goes on
+      let lift = 0;
+      if (p > LEAVES && !still) {
+        // Through to the next step, leaving and landing at the ground's own speed.
+        const q = (p - LEAVES) / (1 - LEAVES);
+        step = AHEAD - LEAVES + LEAVES * q * q * (3 - 2 * q) - (1 - LEAVES) * q * (1 - q) * (1 - 2 * q);
+        lift = WALK.lift * Math.sin(Math.PI * q);
+      }
+      if (still) step = 0;
+      const glide = step * WALK.stride * 0.12; // the hips swing with the stride
+      leg.upper.position.z = leg.restF - glide;
+      return { leg, hip: [leg.hip[0] + glide, leg.hip[1]], foot: standFoot(leg, leg.foot + step * WALK.stride, still ? 0 : radians(keyed(WALK.boot, p)), lift, ground) };
     });
-    let u = -low;
-    for (const s of plan) {
-      // Lift each foot by what the hill needs under its lower end, so a level
-      // stride is left exactly as it was.
-      const over = s.ends.map(([, eu]) => eu + u);
-      s.foot[1] += u + Math.min(...over) + Math.max(...s.ends.map(([ef], k) => ground(ef, s.leg.side) - over[k]));
-    }
-    const hipAt = (s) => [s.hip[0], s.hip[1] + u];
-    // Going down a step costs height; the trailing foot is allowed to peel off.
-    u -= clamp(Math.max(...plan.map((s) => shortfall(s.leg, hipAt(s), s.foot))), 0, 0.12);
-    for (const s of plan) reachLeg(s.leg, hipAt(s), s.foot, 1, 0);
+    // On a hill people walk with bent knees, or the trunk would heave at every step.
+    const crouch = still ? 0 : Math.abs(ground(0.4, 0) - ground(-0.4, 0)) * WALK.crouch;
+    const u = -clamp(Math.max(crouch, ...plan.map((s) => shortfall(s.leg, s.hip, s.foot, still ? 0.998 : 0.992))), 0, 0.35);
+    for (const s of plan) reachLeg(s.leg, [s.hip[0], s.hip[1] + u], s.foot, 1, 0);
     trunk.position.y = u;
 
     const beat = Math.sin(cycle * Math.PI * 2);
@@ -1035,10 +1266,10 @@ export function createPioneer({ hat = 'felt', dress = false, outline = true } = 
       forearm.rotation.x = 0.28 + (still ? 0 : 0.22 + reach * 0.75);
     });
     skull.rotation.set(still ? 0 : Math.cos(cycle * Math.PI * 4) * 0.02, beat * 0.05, 0);
-    if (gown) {
-      // The skirt opens with the stride and swings with the leading leg.
-      gown.rotation.set(still ? 0 : Math.sin(cycle * Math.PI * 4) * 0.035, still ? 0 : beat * 0.07, 0);
-      gown.scale.z = 1 + (still ? 0 : 0.28 * Math.cos(cycle * Math.PI * 2) ** 2);
+    if (drape) {
+      const [rise, bank] = [(ground(0.4, 0) - ground(-0.4, 0)) / 0.8, (ground(0, 0.3) - ground(0, -0.3)) / 0.6];
+      const waist = rig.skirt.position.y + u;
+      drape((x, z) => bank * x - rise * z - waist);
     }
   }
 
@@ -1046,7 +1277,8 @@ export function createPioneer({ hat = 'felt', dress = false, outline = true } = 
   function pose(dist, { ground, still = false } = {}) {
     last = [dist, { ground, still }];
     const o = group.position;
-    const under = ground ? (f, side) => ground(o.x + side, o.z - f) - o.y : flat;
+    const c = Math.cos(group.rotation.y), s = Math.sin(group.rotation.y);
+    const under = ground ? (f, side) => ground(o.x + side * c - f * s, o.z - side * s - f * c) - o.y : flat;
     (rig ? poseModel : poseBuiltIn)(dist, under, still);
     shadow.rotation.set(-Math.PI / 2 + Math.atan2(under(0.3, 0) - under(-0.3, 0), 0.6), 0, Math.atan2(under(0, 0.3) - under(0, -0.3), 0.6));
   }
@@ -1055,15 +1287,15 @@ export function createPioneer({ hat = 'felt', dress = false, outline = true } = 
   function adoptModel(root) {
     const sides = ['l', 'r'];
     const nodes = needNodes(root, 'pioneer', ['body', 'head', ...(dress ? ['skirt'] : []), ...sides.flatMap((t) => [`arm_${t}`, `forearm_${t}`, `thigh_${t}`, `shin_${t}`])]);
-    const feet = sides.map((t) => measureLeg(root, nodes[`thigh_${t}`], nodes[`shin_${t}`], (v) => -v.z, 'x', 'pioneer'));
-    dressFigure(root, FOLK_INK, inkOn);
-    if (nodes.skirt) nodes.skirt.material.side = THREE.DoubleSide;
-    builtIn.visible = false;
-    group.add(root);
-    rig = {
-      body: nodes.body, head: nodes.head, skirt: nodes.skirt || null, legs: feet,
+    const feet = sides.map((t) => measureLeg(root, nodes[`thigh_${t}`], nodes[`shin_${t}`], (v) => -v.z, 'x', ANKLE, 'pioneer'));
+    const next = {
+      body: nodes.body, head: nodes.head, skirt: nodes.skirt || null, drape: nodes.skirt ? makeSkirt(nodes.skirt, feet) : null, legs: feet,
       arms: sides.map((t) => ({ arm: nodes[`arm_${t}`], forearm: nodes[`forearm_${t}`], out: t === 'l' ? -1 : 1 })),
     };
+    dressFigure(root, FOLK_INK, inkOn); // after the moving parts have their own vertices
+    builtIn.visible = false;
+    group.add(root);
+    rig = next;
     pose(...last);
   }
 

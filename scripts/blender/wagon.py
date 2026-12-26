@@ -13,9 +13,13 @@
 #     wheel_fl / wheel_fr, each with its origin on the hub, axle along Y.
 #   - Material names choose the game's own toon materials: canvas*, plank*
 #     (needs UVs), iron*; anything else keeps its flat base colour.
-#   - No animation, no textures, no compression.
+#   - No animation, no textures, no compression. Only canvas* and plank* keep
+#     their UVs: slim() drops the rest and the vertices they had split in two.
 
+import json
 import math
+import os
+import struct
 import sys
 
 import bpy
@@ -289,6 +293,49 @@ def body():
     return p
 
 
+def slim(path):
+    """Drop what the game never reads, exactly: UVs on untextured parts, then the
+    vertices that differed only by UV. Every remaining number is left as it was."""
+    blob = open(path, "rb").read()
+    n = struct.unpack("<I", blob[12:16])[0]
+    doc, data = json.loads(blob[20:20 + n]), blob[28 + n:]
+    size = {"POSITION": 12, "NORMAL": 12, "TEXCOORD_0": 8}
+
+    def rows(i, width):
+        a = doc["accessors"][i]
+        at = doc["bufferViews"][a["bufferView"]]["byteOffset"] + a.get("byteOffset", 0)
+        return [data[at + k * width:at + (k + 1) * width] for k in range(a["count"])]
+
+    accessors, views, out = [], [], bytearray()
+
+    def store(old, items, target):
+        out.extend(b"\0" * (-len(out) % 4))
+        views.append({"buffer": 0, "byteOffset": len(out), "byteLength": sum(map(len, items)), "target": target})
+        out.extend(b"".join(items))
+        accessors.append({**doc["accessors"][old], "bufferView": len(views) - 1, "count": len(items)})
+        return len(accessors) - 1
+
+    for mesh in doc["meshes"]:
+        for prim in mesh["primitives"]:
+            keep = dict(prim["attributes"])
+            if not doc["materials"][prim["material"]]["name"].startswith(("canvas", "plank")):
+                keep.pop("TEXCOORD_0", None)
+            index = doc["accessors"][prim["indices"]]
+            assert index["componentType"] == 5123, "expected 16-bit indices"
+            seen, remap = {}, []
+            for row in zip(*(rows(i, size[k]) for k, i in keep.items())):
+                remap.append(seen.setdefault(row, len(seen)))
+            prim["attributes"] = {k: store(i, [row[c] for row in seen], 34962) for c, (k, i) in enumerate(keep.items())}
+            prim["indices"] = store(prim["indices"], [struct.pack("<H", remap[struct.unpack("<H", r)[0]]) for r in rows(prim["indices"], 2)], 34963)
+    out.extend(b"\0" * (-len(out) % 4))
+    doc.update(accessors=accessors, bufferViews=views, buffers=[{"byteLength": len(out)}])
+    text = json.dumps(doc, separators=(",", ":")).encode()
+    text += b" " * (-len(text) % 4)
+    with open(path, "wb") as f:
+        f.write(struct.pack("<4sII", b"glTF", 2, 28 + len(text) + len(out)))
+        f.write(struct.pack("<I4s", len(text), b"JSON") + text + struct.pack("<I4s", len(out), b"BIN\0") + out)
+
+
 def main():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     materials = {}
@@ -317,7 +364,9 @@ def main():
     bpy.ops.export_scene.gltf(filepath=OUT, export_format="GLB", export_yup=True, export_apply=True,
                               export_animations=False, export_materials="EXPORT")
     assert tris <= 15000, f"wagon is {tris} triangles; the budget is 15000"
-    print(f"WAGON_OK tris={tris} out={OUT}")
+    slim(OUT)
+    assert os.path.getsize(OUT) <= 300 * 1024, f"wagon is {os.path.getsize(OUT)} bytes; the budget is 300 KB"
+    print(f"WAGON_OK tris={tris} bytes={os.path.getsize(OUT)} out={OUT}")
 
 
 main()

@@ -111,11 +111,27 @@ export function createGrass({ terrain, tuftTexture, count = 2400 } = {}) {
 
   let builtAt = null;   // quantised scroll anchor the field was last seeded around
   let builtCull = 0;    // fog cull radius the field was last seeded under
+  let next = null;      // { ground, anchor, cull, n, m }: seeded for ground not on screen yet
+  let nextArray = null; // its matrices, kept from one step to the next
+  let wantedAt = 0;     // the anchor of the latest update
 
   function rebuild(anchorZ) {
     builtAt = anchorZ;
     builtCull = fogCullDistance(group);
-    const cull2 = builtCull * builtCull;
+    if (next && next.ground === terrain.ground && next.anchor === builtAt && next.cull === builtCull) {
+      mesh.instanceMatrix.array.set(next.m.subarray(0, next.n * 16));
+      mesh.count = next.n;
+    } else {
+      mesh.count = scatter(anchorZ, builtCull, mesh.instanceMatrix.array);
+    }
+    next = null;
+    mesh.instanceMatrix.needsUpdate = true;
+  }
+
+  // Writes the tufts' matrices into `out` and returns how many there are.
+  function scatter(anchorZ, cull, out) {
+    if (terrain.work) terrain.work.grass++;
+    const cull2 = cull * cull;
     let n = 0;
     const gz0 = Math.floor((anchorZ - AHEAD) / CELL);
     const gz1 = Math.ceil((anchorZ + BEHIND) / CELL);
@@ -143,13 +159,12 @@ export function createGrass({ terrain, tuftTexture, count = 2400 } = {}) {
         quat.setFromAxisAngle(Y_AXIS, hash2(gx, gz, 45) * Math.PI);
         scl.set(s, s * (0.8 + hash2(gx, gz, 46) * 0.35), s);
         m4.compose(pos, quat, scl);
-        mesh.setMatrixAt(n, m4);
+        m4.toArray(out, n * 16);
         n++;
         if (n >= count) break outer;
       }
     }
-    mesh.count = n;
-    mesh.instanceMatrix.needsUpdate = true;
+    return n;
   }
 
   return {
@@ -162,7 +177,11 @@ export function createGrass({ terrain, tuftTexture, count = 2400 } = {}) {
       // different band depending on the history in front of it — the file's own
       // pixel-stability contract, unmet. BEHIND absorbs the resulting seed lag.
       const anchor = Math.floor(scrollZ / REBUILD_STEP) * REBUILD_STEP;
-      if (builtAt !== anchor || fogCullDistance(group) !== builtCull) rebuild(anchor);
+      wantedAt = anchor;
+      // While the world is running, one heavy job a frame: when the terrain has
+      // just turned chunks over, a field that is only due to move on waits.
+      const busy = terrain.work && terrain.work.live && terrain.work.terrain > 0 && builtAt !== null;
+      if (!busy && (builtAt !== anchor || fogCullDistance(group) !== builtCull)) rebuild(anchor);
       // Smooth scroll between seeds. A tuft is baked at local (absZ - builtAt)
       // and has to land at world (absZ - scrollZ), so the group carries
       // builtAt - scrollZ. The negated form drifted the field the WRONG WAY at
@@ -176,6 +195,16 @@ export function createGrass({ terrain, tuftTexture, count = 2400 } = {}) {
     // Force a re-seed on the next update — terrain features changed under the
     // field (river carved/cleared) while the scroll position stood still.
     invalidate() { builtAt = null; },
+    /** Seed the field for the ground the terrain has staged; the invalidate()
+     *  that follows the swap picks it up. One heavy job per turn. */
+    *grow() {
+      const ground = terrain.stagedGround, cull = fogCullDistance(group);
+      if (!ground || (next && next.ground === ground && next.anchor === wantedAt && next.cull === cull)) return;
+      nextArray = nextArray || new Float32Array(count * 16);
+      const anchor = wantedAt, n = terrain.onStaged(() => scatter(anchor, cull, nextArray));
+      next = { ground, anchor, cull, n, m: nextArray };
+      yield;
+    },
     dispose() { geo.dispose(); mat.dispose(); },
   };
 }

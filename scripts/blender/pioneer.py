@@ -11,7 +11,14 @@
 #     `skirt`; each arm holds `forearm_*`, each thigh holds `shin_*`. Every
 #     origin is on its joint; the limbs hang straight at rest. The woman's
 #     thighs are hidden by the skirt, so those two nodes carry no mesh.
-#   - One material, `folk`; all colour is per vertex. No animation, no textures.
+#   - The ankle is 0.12 up. It is not a node (that would be a draw call a foot):
+#     the game turns the vertices below that height with the foot.
+#   - The skirt's hem is 0.15 up and its folds run round the skirt's own axis: the
+#     game pushes them out wherever a leg would come through.
+#   - Two materials: `folk`, and on the woman `skirt`, the one open shell, seen
+#     from both sides. All colour is per vertex; its alpha is how much ink outline
+#     the part gets (0 for eyes and hair, or the lines black out a small face).
+#     No animation, no textures.
 
 import os
 import sys
@@ -78,7 +85,7 @@ def skin_tone(cz):
 
 
 def eyes(cz):
-    return [mesh_sdf(ellipsoid((s * 0.033, 0.0905, cz + 0.022), (0.013, 0.010, 0.014)), (s * 0.033 - 0.03, 0.06, cz - 0.01), (s * 0.033 + 0.03, 0.12, cz + 0.055), 0.007, 40, EYE, occ=NO_SHADE) for s in (-1, 1)]
+    return [mesh_sdf(ellipsoid((s * 0.033, 0.0905, cz + 0.022), (0.013, 0.010, 0.014)), (s * 0.033 - 0.03, 0.06, cz - 0.01), (s * 0.033 + 0.03, 0.12, cz + 0.055), 0.007, 40, EYE, occ=NO_SHADE).bare() for s in (-1, 1)]
 
 
 def fist(x, y, z):
@@ -228,19 +235,21 @@ def woman():
         w = 1 + 0.075 * k * math.cos(12 * t + 0.6) + 0.030 * k * math.cos(7 * t + 2)
         return (r * w * math.cos(t) * 1.0, r * w * math.sin(t) * (0.80 + 0.16 * k) - 0.012 * k, z)
 
-    line = [(0.118, 1.035), (0.150, 0.990), (0.200, 0.900), (0.242, 0.760), (0.276, 0.580), (0.306, 0.380), (0.330, 0.190), (0.340, 0.085)]
-    under = [(0.320, 0.083), (0.300, 0.200), (0.240, 0.500)]
-    folded = lambda p, n: mix(DRESS, DRESS_DARK, step(0.1, -0.9, np.cos(12 * np.arctan2(p[:, 1], p[:, 0]) + 0.6)) * 0.75)
-    pane = lambda t, r, z: tuple(V(*folds(t, r + 0.012, z)) + V(0, 0.004, 0))
-    mid = math.pi / 2
+    line = [(0.118, 1.035), (0.150, 0.990), (0.200, 0.900), (0.242, 0.760), (0.262, 0.660), (0.280, 0.560), (0.296, 0.460), (0.309, 0.370), (0.321, 0.290), (0.331, 0.215), (0.338, 0.150)]
+    creased = lambda c, dark: lambda p, n: mix(c, dark, step(0.1, -0.9, np.cos(12 * np.arctan2(p[:, 1], p[:, 0]) + 0.6)) * 0.75)
+    # The apron is the front of the skirt in white, not a second sheet over it:
+    # the game moves the skirt with her legs, and two sheets would cut each other.
+    seam = 2 * math.pi / 48 * 7
+    front, back = (math.pi / 2 - seam, math.pi / 2 + seam), (math.pi / 2 + seam, math.pi * 5 / 2 - seam)
     skirt = [
-        lathe(line, folded, seg=48, shape=folds),
-        lathe(line[-1:] + under, DRESS_DARK * 0.45, seg=48, shape=folds),  # hem lining
-        lathe([(0.121, 1.030)] + line[1:-1] + [(0.329, 0.200)], lambda p, n: mix(APRON, APRON * 0.80, step(0.1, -0.9, np.cos(12 * np.arctan2(p[:, 1], p[:, 0]) + 0.6)) * 0.8), seg=20, shape=pane, arc=(mid - 0.88, mid + 0.88)),
+        lathe(line, creased(DRESS, DRESS_DARK), seg=34, shape=folds, arc=back),
+        lathe(line[-2:], creased(DRESS, DRESS_DARK), seg=14, shape=folds, arc=front),
+        lathe(line[:-1], creased(APRON * 0.72, APRON * 0.48), seg=14, shape=folds, arc=front),
     ]
 
     f = face(cz, 0.95, 0.72)
-    hair = cut(grow(f, 0.014), lambda p: np.max([(cz + 0.055 - 0.9 * np.maximum(np.abs(p[:, 0]) - 0.01, 0)) - p[:, 2], p[:, 1] - 0.10], axis=0))
+    # Parted in the middle and drawn back, so her forehead and temples catch the light.
+    hair = cut(grow(f, 0.012), lambda p: np.max([(cz + 0.098 - 1.15 * np.maximum(np.abs(p[:, 0]) - 0.012, 0) - 1.2 * np.maximum(0.055 - p[:, 1], 0)) - p[:, 2], p[:, 1] - 0.10], axis=0))
     # Slat bonnet: a deep hood with a flared brim, a gathered crown and a neck frill.
     hood = ellipsoid((0, -0.018, cz + 0.022), (0.126, 0.142, 0.140))
     bag = ellipsoid((0, -0.095, cz + 0.045), (0.098, 0.085, 0.100))
@@ -261,7 +270,7 @@ def woman():
     frill = lambda t, r, z: (r * math.cos(t) * (1 + 0.05 * math.cos(9 * t)), -0.020 + r * math.sin(t) * (1 + 0.05 * math.cos(9 * t)), z)
     skull = [
         mesh_sdf(f, (-0.13, -0.15, cz - 0.27), (0.13, 0.16, cz + 0.16), 0.0125, 1100, skin_tone(cz)),
-        mesh_sdf(hair, (-0.13, -0.15, cz - 0.09), (0.13, 0.13, cz + 0.16), 0.0135, 260, worn(HAIR, 0.7, 26, 8), occ=NO_SHADE),
+        mesh_sdf(hair, (-0.13, -0.15, cz - 0.09), (0.13, 0.13, cz + 0.16), 0.0135, 260, worn(HAIR, 0.7, 26, 8), occ=NO_SHADE).bare(),
         *eyes(cz),
         mesh_sdf(shell, (-0.17, -0.22, cz - 0.14), (0.17, 0.09, cz + 0.20), 0.0155, 800, lining, occ=NO_SHADE),
         inside_out(outer), inner,
@@ -274,7 +283,7 @@ def woman():
     folk = material("folk")
     body = build("body", torso, folk)
     build("head", skull, folk, (0, -0.012, 1.40), body)
-    build("skirt", skirt, folk, (0, 0, 1.00), body)
+    build("skirt", skirt, material("skirt", both_sides=True), (0, 0, 1.00), body)
     for tag, s in (("l", -1), ("r", 1)):
         side = lambda q, s=s: V(*q) * V(s, 1, 1)
         sh, el, hd, hp, kn = map(side, (SHOULDER, ELBOW, HAND, HIP, KNEE))

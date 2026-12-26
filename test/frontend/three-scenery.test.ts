@@ -147,6 +147,50 @@ describe("3D scenery", () => {
     expect(tall).toEqual([]);
   }, 60000);
 
+  it("a snow drift is planted by its real width: its sheet stays off the caravan", async () => {
+    // The sheet is 5 across at scale 1. Planted as if it were narrower, a drift
+    // lay over the team and the wheels (mile 950, distance 240).
+    const r = await h.page.evaluate(() => {
+      const t = (window as unknown as W).__three;
+      let drifts = 0, nearest = Infinity;
+      t.setMiles(950); t.preset("travel");
+      for (let d = 0; d <= 300; d += 20) {
+        t.freezeAt(d);
+        for (const p of t.scenery.group.userData.instances()) {
+          if (p.kind !== "snow_drift") continue;
+          drifts++;
+          nearest = Math.min(nearest, Math.abs(p.x - t.terrain.trailXAt(p.absZ)) - 2.5 * p.scale);
+        }
+      }
+      return { drifts, nearest };
+    });
+    expect(r.drifts).toBeGreaterThan(50);
+    expect(r.nearest).toBeGreaterThan(1.5);
+  }, 60000);
+
+  it("two builders of one stretch's backdrop leave the one that is on screen", async () => {
+    // The idle look-ahead and a border crossing can both be part-way through the
+    // same backdrop. The second to finish took the first one's place in the
+    // cache while the first was on screen, and the first was then never freed.
+    const r = await h.page.evaluate(() => {
+      const t = (window as unknown as W).__three, s = t.scenery as any;
+      const A = { id: "arc_snake" }, B = { id: "arc_blue_mtns" };
+      const shown = () => s.group.children.find((m: any) => m.name === "backdrop:1").geometry;
+      s.setSegmentBlend(B, B, 0); // B's plants exist...
+      s.setSegmentBlend(A, A, 0); // ...and its backdrop has been given back
+      const first = s.lookAhead(B);
+      const started = !first.next().done; // part-way through B's backdrop
+      for (const _ of s.lookAhead(B)) { /* a second builder, start to finish */ }
+      s.setSegmentBlend(A, B, 0.6);
+      const before = shown();
+      for (const _ of first) { /* the first one finishes */ }
+      s.setSegmentBlend(A, B, 0.7);
+      return { started, same: shown() === before };
+    });
+    expect(r.started).toBe(true);
+    expect(r.same).toBe(true);
+  });
+
   it("the same distance plants the same props, whatever came before", async () => {
     const r = await h.page.evaluate(() => {
       const t = (window as unknown as W).__three;
@@ -216,4 +260,48 @@ describe("3D scenery", () => {
       expect((await cost("travel", miles, [57])).triangles).toBeLessThanOrEqual(50000);
     } finally { await h.page.setViewportSize(SMALL_3D_WINDOW); }
   }, 150000);
+
+  // The backdrop is cut to the slice the camera faces, and Chimney Rock and
+  // Mt. Hood used to be cut whole, by where their middle stood. Turn the camera
+  // past them: no face that reaches into the frame may be missing from the slice.
+  for (const [width, height] of [[1280, 800], [640, 480], [915, 412], [412, 915]]) {
+    it(`${width}x${height}: Chimney Rock and Mt. Hood stay while any part is in frame`, async () => {
+      await h.page.setViewportSize({ width, height });
+      try {
+        await h.page.waitForFunction((a) => Math.abs((window as any).__three.camera.aspect - a) < 0.01, width / height);
+        const r = await h.page.evaluate(() => {
+          const t = (window as any).__three, bad: string[] = [], v = new t.THREE.Vector3();
+          let looked = 0, cut = 0;
+          for (const miles of [527, 1720]) for (const d of [57, 1414, 4241]) { // the last two: as far as the horizon drifts either way
+            t.preset("travel"); t.setMiles(miles); t.freezeAt(d);
+            const p = t.camera.position, turn = (Math.sin(d / 900) * Math.PI) / 180;
+            const { geometry } = t.scenery.group.children.find((m: any) => /^backdrop:\d/.test(m.name) && m.visible);
+            const at = geometry.attributes.position, aux = geometry.attributes.aAux, index = geometry.index.array, all = index.length / 2;
+            for (let deg = -44; deg <= 98; deg += 4) {
+              if (Math.abs(deg - 27) < 28) continue; // the landmark stands at 27: well inside the frame
+              const a = (deg * Math.PI) / 180;
+              t.camera.lookAt(p.x + Math.sin(a), p.y, p.z + Math.cos(a));
+              t.renderOnce(); t.camera.updateMatrixWorld();
+              // The face list is written twice over, so a slice may run past its end.
+              const { start, count } = geometry.drawRange, drawn = (i: number) => (i >= start && i < start + count) || i + all < start + count;
+              looked++; if (count < all) cut++;
+              const reaches = (j: number) => {
+                const o = aux.getY(j) * turn, x = at.getX(j), z = at.getZ(j); // as the shader turns it
+                v.set(x * Math.cos(o) - z * Math.sin(o), at.getY(j), x * Math.sin(o) + z * Math.cos(o)).add(p).project(t.camera);
+                return v.z < 1 && Math.abs(v.x) < 1 && Math.abs(v.y) < 1;
+              };
+              let missing = 0;
+              for (let i = 0; i < all; i += 3) {
+                if (!drawn(i) && (reaches(index[i]) || reaches(index[i + 1]) || reaches(index[i + 2]))) missing++;
+              }
+              if (missing) bad.push(`mile ${miles} at ${d}, heading ${deg}: ${missing} faces in frame, not drawn`);
+            }
+          }
+          return { bad, looked, cut };
+        });
+        expect(r.cut).toBe(r.looked); // the slice really was a slice
+        expect(r.bad).toEqual([]);
+      } finally { await h.page.setViewportSize(SMALL_3D_WINDOW); }
+    }, 150000);
+  }
 });
