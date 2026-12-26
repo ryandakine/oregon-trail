@@ -1,5 +1,5 @@
 // Error capture — must run before kaplay loads so early errors are caught.
-import { shouldInit3D, getRenderMode, isDesktopPointer } from "./render-mode.mjs";
+import { renderPlan, noteFallback } from "./render-mode.mjs";
 import { createHorrorFx } from "./lib/horror-fx.mjs";
 import { createTrailAudio } from "./lib/audio.mjs";
 import { preloadGameAssets } from "./lib/assets.mjs";
@@ -230,34 +230,18 @@ setTimeout(() => engine.init(), 100);
 // WebGLRenderer + shadow maps + composer is heavy, so it must never gate the 2D
 // game boot. If Three fails to load/init, the existing Kaplay 2D game is unaffected.
 //
-// DESKTOP-ONLY (DEC-B b2 / status-correction P0): the layer's only tier is the
-// desktop 'high' profile (2048 shadows + composer + bloom). Phones autodetect it
-// and choke (single-digit fps / WebGL context loss), so don't even download the
-// ~1.3 MB three bundle on a touch device. Gate on a fine (mouse) pointer with no
-// coarse (touch) pointer — the conservative "clearly a desktop" test. The 2D
-// Kaplay game remains the path for phones (and for any desktop where 3D fails).
-//
-// Skipped under ?test=1 (the 2D scene-smoke harness, which never wants 3D). An
-// explicit ?gfx= param force-inits regardless of pointer: the screenshot +
-// deploy-smoke harnesses run headless (no real pointer) and need the layer, and
-// it doubles as a manual escape hatch (?gfx=high / ?gfx=low). ──
+// 3D is the default on every device that can run it; who gets it, and at which
+// tier, is decided in render-mode.mjs (the full precedence order is there).
 {
-  // The load decision is the pure shouldInit3D() (see render-mode.mjs): the
-  // ?test guard wins first, then an explicit 2d/3d preference, then "auto",
-  // which is now 2D unless ?gfx forces 3D — the desktop-pointer heuristic was
-  // dropped because default-3D shipped a HUD-less soft-lock (the 3D canvas
-  // paints over Kaplay until the compositing rebuild lands). 3D remains
-  // opt-in via the title toggle or ?gfx.
-  const params = new URLSearchParams(location.search);
-  if (shouldInit3D({
-    hasTest: params.has("test"),
-    hasGfx: params.has("gfx"),
-    isDesktop: isDesktopPointer(),
-    mode: getRenderMode(),
-  })) {
+  if (renderPlan().use3D) {
     import("./three/bootstrap.mjs")
       .then((m) => m.initThree(engine))
       .catch((err) => {
+        // This page load only: nothing stored, the next visit tries 3D again.
+        noteFallback();
+        // A boot that failed half way must not leave its canvas over the page.
+        document.getElementById("three-canvas")?.remove();
+        document.body.classList.remove("three-on");
         // Push into __ERRORS (not just console.warn) so deploy-smoke and the test
         // harnesses can see a broken 3D layer — a swallowed warn would let a dead
         // 3D build pass the promotion gate silently.

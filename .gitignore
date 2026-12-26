@@ -13,3 +13,6 @@ screenshots/3d/
 
 # Local Taskmaster workspace
 .taskmaster/
+
+# 2D vs 3D comparison sheets (regenerable)
+screenshots/compare-2d-3d/

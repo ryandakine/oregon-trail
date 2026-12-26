@@ -3,7 +3,7 @@ import { createJuice } from "../lib/juice.mjs";
 import { drawSky, drawGround, drawMountains, drawHills, PALETTE, drawGlow, segmentColor } from "../lib/draw.mjs";
 import { segmentForMiles } from "../lib/segments.mjs";
 import { isAssetReady } from "../lib/assets.mjs";
-import { yieldSceneryTo3D } from "../three/active.mjs";
+import { threeActive, yieldSceneryTo3D, backingFor3D } from "../three/active.mjs";
 
 export default function register(k, engine) {
   k.scene("landmark", (data) => {
@@ -77,18 +77,26 @@ export default function register(k, engine) {
 
     const panelH = Math.min(Math.max(90, measured.height + 24), maxAllowedH);
     const panelY = descBottomLimit - panelH;
-    k.add([
+    const panel = k.add([
       k.rect(W - 40, panelH, { radius: 6 }),
       k.pos(20, panelY),
       k.color(...PALETTE.silhouetteNear),
       k.opacity(0.85),
     ]);
-    k.add([
+    const descObj = k.add([
       k.text(displayText, { size: textSize, width: W - 80 }),
       k.pos(W / 2, panelY + panelH / 2),
       k.anchor("center"),
       k.color(...PALETTE.parchment),
     ]);
+
+    // Over the 3D world the landmark is the picture, so the panel keeps to the
+    // height of its words: wider, a point smaller, and low on the screen.
+    const slimSize = 13;
+    const slimH = Math.min(
+      panelH,
+      k.formatText({ text: desc, size: slimSize, width: W - 48 }).height + 16,
+    );
 
     // Action message area (shows results of rest/trade/talk)
     const msgObj = k.add([
@@ -97,6 +105,30 @@ export default function register(k, engine) {
       k.anchor("center"),
       k.color(...PALETTE.cloud),
     ]);
+    const msgBacking = backingFor3D(k, { x: 20, y: 0, w: W - 40, h: 22, when: () => !!msgObj.text });
+
+    let slim = null;
+    const layout = () => {
+      if (threeActive() === slim) return;
+      slim = threeActive();
+      const h = slim ? slimH : panelH;
+      const top = descBottomLimit - h;
+      panel.width = W - (slim ? 24 : 40);
+      panel.height = h;
+      panel.pos = k.vec2(slim ? 12 : 20, top);
+      // A description too long for the slim panel keeps the drawn layout's fit.
+      const whole = slim && k.formatText({ text: desc, size: slimSize, width: W - 48 }).height + 16 <= panelH;
+      descObj.text = whole ? desc : displayText;
+      descObj.textSize = whole ? slimSize : textSize;
+      descObj.width = whole ? W - 48 : W - 80;
+      descObj.pos = k.vec2(W / 2, top + h / 2);
+      msgObj.pos = k.vec2(W / 2, top - 20);
+      msgBacking.pos = k.vec2(20, top - 31);
+    };
+    layout();
+    k.onUpdate(layout);
+    // The message has to draw above its own backing.
+    msgObj.z = 1;
 
     // Listen for landmark action results
     const onResult = (result) => {

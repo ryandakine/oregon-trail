@@ -1,4 +1,4 @@
-import { getRenderMode } from "../render-mode.mjs";
+import { willDraw3D } from "../render-mode.mjs";
 import * as draw from "../lib/draw.mjs";
 import { segmentBlend, segmentForMiles } from "../lib/segments.mjs";
 import { addTopHud, addBottomHud, addActionPill, updateHud, attachResizeRebuild, attachStatCorruption, attachZenFade } from "../lib/hud.mjs";
@@ -29,8 +29,10 @@ export default function register(k, engine) {
   k.scene("travel", () => {
     let paused = false;
     const params = new URLSearchParams(window.location.search);
-    // Painted scenery is the default. ?illustrated=0 keeps the drawn scenery.
-    const illustrated = params.get("illustrated") !== "0" && !params.has("gfx") && getRenderMode() !== "3d";
+    // The paintings are the 2D backup's backdrop, asked at every entry: 3D can
+    // give up mid-run. While 3D is still loading, the drawn scenery covers.
+    // ?illustrated=0 keeps the drawn scenery in 2D as well.
+    const illustrated = params.get("illustrated") !== "0" && !willDraw3D();
     let painting = null, departed = false;
 
     const listeners = [];

@@ -12,6 +12,47 @@ function humanize(str) {
   return str.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
+// The shareable image lives in two scripts the game does not load up front:
+// tombstone.js draws the card, html2canvas turns it into the PNG.
+function loadScript(src) {
+  return new Promise((resolve, reject) => {
+    const done = document.querySelector(`script[src="${src}"]`);
+    if (done?.dataset.loaded) return resolve();
+    const s = document.createElement("script");
+    s.src = src;
+    s.onload = () => { s.dataset.loaded = "1"; resolve(); };
+    s.onerror = () => { s.remove(); reject(new Error(`could not load ${src}`)); };
+    document.head.appendChild(s);
+  });
+}
+
+let cardRequest = 0;
+
+async function showTombstoneCard(deathData, engine) {
+  const request = ++cardRequest;
+  try {
+    await Promise.all([loadScript("/tombstone.js"), loadScript("/html2canvas.min.js")]);
+  } catch (e) {
+    console.warn(e.message);
+    return;
+  }
+  const overlay = document.getElementById("tombstone-overlay");
+  if (request !== cardRequest || !overlay) return; // the player has moved on
+  window.renderTombstone(overlay, deathData, engine);
+  overlay.classList.add("active");
+  overlay.querySelector("#tombstone-close")?.addEventListener("click", hideTombstoneCard);
+}
+
+function hideTombstoneCard() {
+  cardRequest++;
+  const overlay = document.getElementById("tombstone-overlay");
+  if (!overlay) return;
+  // The game reads keys off its canvas; give focus back after the card's buttons.
+  if (overlay.contains(document.activeElement)) document.querySelector("canvas:not(#three-canvas)")?.focus();
+  overlay.classList.remove("active");
+  overlay.innerHTML = "";
+}
+
 export default function register(k, engine) {
   k.scene("death", (data) => {
     const W = 640;
@@ -37,9 +78,6 @@ export default function register(k, engine) {
       k.add([k.rect(W, vh), k.pos(0, H - vh), k.color(0, 0, 0), k.opacity(op)]);
     }
 
-    // The night ground and vignette are backdrop; the headstone carries the
-    // inscription, so it stays as the card over the 3D graveside.
-    yieldSceneryTo3D(k, k.get().slice());
 
     // Tombstone
     const stoneW = 120;
@@ -154,14 +192,20 @@ export default function register(k, engine) {
       "causeOfDeath",
     ]);
 
+    // The night ground and the drawn card are the 2D picture. In 3D the grave in
+    // the world carries the inscription, so all of it steps aside.
+    yieldSceneryTo3D(k, k.get().slice());
+
     // Header text
     backingFor3D(k, { x: W / 2 - 120, y: 30, w: 240, h: 40 });
-    k.add([
+    const header = k.add([
       k.text("REST IN PEACE", { size: 24 }),
       k.pos(W / 2, 50),
       k.anchor("center"),
-      k.color(...(threeActive() ? [240, 110, 100] : [178, 34, 34])),
+      k.color(178, 34, 34),
     ]);
+    // The words below the grave, over the 3D picture.
+    backingFor3D(k, { x: 60, y: 342, w: W - 120, h: 124 });
 
     // Epitaph area — typewriter effect
     const epitaphObj = k.add([
@@ -194,8 +238,11 @@ export default function register(k, engine) {
     // "Download Tombstone" prompt — tappable area so it works on a phone
     // (IMPROVEMENT_ROADMAP §1.1).
     const download = () => {
-      engine.emit("downloadTombstone", { name, date, cause, epitaph: epitaphFull });
+      const deathData = { name, date, cause, epitaph: epitaphFull };
+      engine.emit("downloadTombstone", deathData);
+      showTombstoneCard(deathData, engine);
     };
+    k.onSceneLeave(hideTombstoneCard);
     const dlText = k.add([
       k.text("(D) Download Tombstone", { size: 12 }),
       k.pos(W / 2, 420),
@@ -207,12 +254,24 @@ export default function register(k, engine) {
     k.onKeyPress("d", download);
 
     // Continue prompt
-    k.add([
+    const continueText = k.add([
       k.text("Press ENTER or tap to continue", { size: 13 }),
       k.pos(W / 2, 450),
       k.anchor("center"),
       k.color(150, 150, 150),
     ]);
+
+    // Brighter type over the 3D world, the drawn colours without it.
+    let in3D = null;
+    const tint = () => {
+      if (threeActive() === in3D) return;
+      in3D = threeActive();
+      header.color = in3D ? k.rgb(240, 110, 100) : k.rgb(178, 34, 34);
+      dlText.color = in3D ? k.rgb(190, 190, 200) : k.rgb(100, 100, 100);
+      continueText.color = in3D ? k.rgb(215, 215, 222) : k.rgb(150, 150, 150);
+    };
+    tint();
+    k.onUpdate(tint);
 
     const proceed = () => {
       const alive = engine.aliveMembers;

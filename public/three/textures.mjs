@@ -1043,52 +1043,148 @@ export function grassTuftTexture(blades = 18) {
 let _cloudCache = null;
 
 /**
- * Soft radial-gradient cloud sprite, 256×256 RGBA.
- * Keyed to PALETTE.cloud [250,248,240] / cloudShadow [215,215,225].
- * @param {number} [puffs=14]
- * @param {number} [spread=0.5]
- * @returns {THREE.CanvasTexture}
+ * A bank of cumulus clouds, 2048×512, tiling left to right. NOT a picture of
+ * lit clouds: it stores their shape, so the sky shader can light the same bank
+ * from any sun, in any colour.
+ *   R, G  surface normal, right and up (0.5 = facing the viewer)
+ *   B     1 at a cloud's crown, 0 at its flat belly
+ *   A     cover
+ * Every cloud is a heap of soft balls resting on a flat base, big ones for the
+ * body and small ones for the cauliflower edge.
+ * @returns {THREE.DataTexture}
  */
-export function cloudTexture(puffs = 14, spread = 0.5) {
+export function cloudTexture() {
   if (_cloudCache) return _cloudCache;
   seedReset(9);
+  const W = 2048, H = 512; // row 0 is the bottom of the sky band
+  const mass = new Float32Array(W * H);   // how much cloud is stacked up here
+  const belly = new Float32Array(W * H);  // height within its own cloud, mass-weighted
 
-  const S = 256;
-  const c = document.createElement('canvas');
-  c.width = c.height = S;
-  const ctx = c.getContext('2d');
-  ctx.clearRect(0, 0, S, S);
-
-  // Soft shadow underside first
-  for (let i = 0; i < Math.ceil(puffs * 0.4); i++) {
-    const x = S * (0.5 - spread / 2) + rnd() * S * spread;
-    const y = S * 0.52 + rnd() * S * 0.18;
-    const r = S * 0.08 + rnd() * S * 0.10;
-    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-    g.addColorStop(0, 'rgba(215,215,225,0.30)');
-    g.addColorStop(1, 'rgba(215,215,225,0)');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  // Bright puffs
-  for (let i = 0; i < puffs; i++) {
-    const x = S * (0.5 - spread / 2) + rnd() * S * spread;
-    const y = S * 0.35 + rnd() * S * 0.28;
-    const r = S * 0.10 + rnd() * S * 0.14;
-    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-    g.addColorStop(0, 'rgba(250,248,240,0.55)');
-    g.addColorStop(1, 'rgba(250,248,240,0)');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
+  function ball(cx, cy, r, base, top, weight) {
+    const x0 = Math.floor(cx - r), x1 = Math.ceil(cx + r);
+    const y0 = Math.max(1, Math.floor(cy - r)), y1 = Math.min(H - 2, Math.ceil(cy + r));
+    for (let y = y0; y <= y1; y++) {
+      const flat = Math.min(1, Math.max(0, (y - base + 9) / 18)); // soft flat base
+      if (flat <= 0) continue;
+      for (let x = x0; x <= x1; x++) {
+        const dx = (x - cx) / r, dy = (y - cy) / r;
+        const q = 1 - dx * dx - dy * dy;
+        if (q <= 0) continue;
+        const i = y * W + (((x % W) + W) % W);
+        const m = q * q * weight * flat;
+        mass[i] += m;
+        belly[i] += m * Math.min(1, Math.max(0, (y - base) / (top - base)));
+      }
+    }
   }
 
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
+  function heap(cx, base, w, h) {
+    const n = 9 + Math.floor(w / 14);
+    for (let i = 0; i < n; i++) {
+      const u = rnd() * 2 - 1;                       // -1..1 across the cloud
+      const dome = Math.pow(1 - u * u, 0.7);         // tall middle, low shoulders
+      const r = h * (0.24 + rnd() * 0.24) * (0.5 + 0.5 * dome);
+      ball(cx + u * w * 0.5, base + r * 0.25 + rnd() * Math.max(0, h * dome - r * 1.2), r, base, base + h, 0.9);
+    }
+    for (let i = 0; i < n * 3; i++) {                // cauliflower along the crown
+      const u = rnd() * 2 - 1;
+      const dome = Math.pow(1 - u * u, 0.7);
+      const r = h * (0.09 + rnd() * 0.14);
+      ball(cx + u * w * 0.52, base + h * dome * (0.3 + rnd() * 0.62), r, base, base + h, 0.42);
+    }
+  }
+
+  // Far to near: small clouds low by the horizon, big ones above and in front,
+  // with open sky left between them.
+  for (let i = 0; i < 22; i++) heap(rnd() * W, 44 + rnd() * 40, 120 + rnd() * 200, 30 + rnd() * 36);
+  for (let i = 0; i < 8; i++) heap((i + rnd() * 0.7) / 8 * W, 100 + rnd() * 60, 170 + rnd() * 190, 80 + rnd() * 90);
+  for (let i = 0; i < 4; i++) heap((i + 0.2 + rnd() * 0.6) / 4 * W, 215 + rnd() * 50, 260 + rnd() * 200, 130 + rnd() * 80);
+
+  // Height of the cloud's front face: piles up fast, then levels off, so balls
+  // melt into each other instead of meeting in creases.
+  const face = new Float32Array(W * H);
+  for (let i = 0; i < face.length; i++) face[i] = 1 - Math.exp(-mass[i] * 1.1);
+  // Light falls on a softened copy, so a lone small ball never glints like a pebble.
+  let soft = face;
+  for (const step of [2, 3]) {
+    const from = soft;
+    soft = new Float32Array(W * H);
+    for (let y = step; y < H - step; y++) for (let x = 0; x < W; x++) {
+      const at = (ox, oy) => from[(y + oy) * W + ((x + ox + W) % W)];
+      soft[y * W + x] = (at(0, 0) * 2 + at(-step, 0) + at(step, 0) + at(0, -step) + at(0, step)
+        + (at(-step, -step) + at(step, -step) + at(-step, step) + at(step, step)) * 0.5) / 8;
+    }
+  }
+  const data = new Uint8Array(W * H * 4);
+  for (let y = 2; y < H - 2; y++) {
+    for (let x = 0; x < W; x++) {
+      const at = (ox, oy) => soft[(y + oy) * W + ((x + ox + W) % W)];
+      const gx = (at(-2, 0) - at(2, 0)) + (at(-1, 1) - at(1, 1)) + (at(-1, -1) - at(1, -1));
+      const gy = (at(0, -2) - at(0, 2)) + (at(1, -1) - at(1, 1)) + (at(-1, -1) - at(-1, 1));
+      const sx = gx * 9, sy = gy * 9, inv = 1 / Math.hypot(sx, sy, 1);
+      const j = y * W + x, i = j * 4;
+      const c = Math.min(1, Math.max(0, (face[j] - 0.06) / 0.42));
+      data[i] = (sx * inv * 0.5 + 0.5) * 255;
+      data[i + 1] = (sy * inv * 0.5 + 0.5) * 255;
+      data[i + 2] = (mass[j] > 1e-4 ? belly[j] / mass[j] : 0) * 255;
+      data[i + 3] = c * c * (3 - 2 * c) * 255;
+    }
+  }
+  const tex = new THREE.DataTexture(data, W, H, THREE.RGBAFormat);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.needsUpdate = true;
   _cloudCache = tex;
+  return tex;
+}
+
+let _skyNoiseCache = null;
+
+/**
+ * Tiling noise for the sky, 256×256. R: soft billows (storm deck, ragged
+ * edges). G: long thin streaks along x (cirrus). B: fine grain (rain, rays).
+ * @returns {THREE.DataTexture}
+ */
+export function skyNoiseTexture() {
+  if (_skyNoiseCache) return _skyNoiseCache;
+  seedReset(31);
+  const S = 256;
+  const lattice = new Float32Array(S * S);
+  for (let i = 0; i < lattice.length; i++) lattice[i] = rnd();
+  // Value noise on a wrapping px × py lattice, so every octave tiles.
+  const noise = (u, v, px, py, salt) => {
+    const x = u * px, y = v * py, xi = Math.floor(x), yi = Math.floor(y);
+    const fx = x - xi, fy = y - yi;
+    const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+    const at = (a, b) => lattice[((((b % py) + py) % py + salt * 37) % S) * S + (((a % px) + px) % px + salt * 53) % S];
+    const lo = at(xi, yi) + (at(xi + 1, yi) - at(xi, yi)) * sx;
+    const hi = at(xi, yi + 1) + (at(xi + 1, yi + 1) - at(xi, yi + 1)) * sx;
+    return lo + (hi - lo) * sy;
+  };
+  const fbm = (u, v, px, py, oct, salt) => {
+    let s = 0, a = 0.5, n = 0;
+    for (let o = 0; o < oct; o++) { s += a * noise(u, v, px << o, py << o, salt + o); n += a; a *= 0.55; }
+    return s / n;
+  };
+  const data = new Uint8Array(S * S * 4);
+  const stretch = (x) => Math.min(255, Math.max(0, (x - 0.22) / 0.56 * 255));
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const u = x / S, v = y / S, i = (y * S + x) * 4;
+    data[i] = stretch(fbm(u, v, 4, 4, 5, 1));
+    data[i + 1] = stretch(fbm(u, v + 0.05 * Math.sin(u * Math.PI * 2), 2, 12, 4, 7));
+    data[i + 2] = stretch(fbm(u, v, 16, 16, 3, 13));
+    data[i + 3] = 255;
+  }
+  const tex = new THREE.DataTexture(data, S, S, THREE.RGBAFormat);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.magFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+  _skyNoiseCache = tex;
   return tex;
 }
 

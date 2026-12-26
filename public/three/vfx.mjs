@@ -239,6 +239,11 @@ const FRAG = /* glsl */`
     float lum  = max(tex.r, max(tex.g, tex.b));
     if (lum * vAlpha < 0.012) discard;
     gl_FragColor = vec4(vColor * tex.rgb, vAlpha * tex.a);
+    // Drawn straight to the canvas (low tier, no post chain) a custom shader
+    // has to tone map and encode itself, or snow and dust come out brighter
+    // than the world around them. Both lines do nothing under the post chain.
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
   }
 `;
 

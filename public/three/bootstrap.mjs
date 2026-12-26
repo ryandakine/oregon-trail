@@ -31,6 +31,7 @@ import { createTerrain, BIOMES } from './terrain.mjs';
 import { createSky, HIGH_TONE_FOG } from './sky.mjs';
 import { createWagon, createOxTeam, createPioneer, createContactShadow } from './models.mjs';
 import { createGrass } from './grass.mjs';
+import { createScenery } from './scenery.mjs';
 import { createVfx } from './vfx.mjs';
 import { createRiver, createBankDressing, ftToWorld } from './water.mjs';
 import { createCampfire, createCampDressing } from './camp.mjs';
@@ -38,7 +39,7 @@ import { createLandmark } from './landmarks.mjs';
 import { createDeer, createBison } from './fauna.mjs';
 import { createTombstone } from './markers.mjs';
 import { createTrailAudio } from '../lib/audio.mjs';
-import { setRenderMode } from '../render-mode.mjs';
+import { renderPlan, noteFallback } from '../render-mode.mjs';
 import { makeFpsGate } from './fps-gate.mjs';
 
 // Scenes that own the 3D world. Menu/UI scenes hide the canvas so they look
@@ -74,14 +75,6 @@ function weatherForMiles(miles) {
   if (miles > 1200) return hit(55) ? { kind: 'snow', intensity: strength(0.6) } : { kind: 'none', intensity: 0 };
   if (miles > 600) return hit(45) ? { kind: 'dust', intensity: strength(0.5) } : { kind: 'none', intensity: 0 };
   return hit(30) ? { kind: 'rain', intensity: strength(0.5) } : { kind: 'none', intensity: 0 };
-}
-
-function tierFromQuery() {
-  const p = new URLSearchParams(location.search).get('gfx');
-  if (p === 'low' || p === 'high') return p;
-  // Default high on desktop. A real mobile tier + device detect is the DEC-B
-  // kill-gate (needs a real device), still open.
-  return 'high';
 }
 
 // ── Grade pass (§A8): vignette + film grain + lift/gamma/gain + saturation in
@@ -146,8 +139,8 @@ const GRADE_SHADER = {
 // high compresses the value ceiling, pulls saturation down and lifts shadows to
 // a cold blue — the horror-tier look from the research doc's §C2 grading rule.
 const GRADE_TIERS = {
-  low:    { vignette: 0.06, grain: 0.000, lift: [0.000, 0.000, 0.000], gain: [1.00, 1.00, 1.00], gamma: [1.00, 1.00, 1.00], saturation: 1.00 },
-  medium: { vignette: 0.14, grain: 0.015, lift: [0.000, 0.000, 0.000], gain: [1.03, 1.01, 0.96], gamma: [1.00, 1.00, 1.00], saturation: 1.00 },
+  low:    { vignette: 0.04, grain: 0.000, lift: [0.000, 0.000, 0.000], gain: [1.02, 1.02, 1.02], gamma: [1.06, 1.06, 1.06], saturation: 1.02 },
+  medium: { vignette: 0.09, grain: 0.010, lift: [0.000, 0.000, 0.000], gain: [1.03, 1.01, 0.98], gamma: [1.04, 1.04, 1.04], saturation: 1.08 },
   high:   { vignette: 0.30, grain: 0.045, lift: [0.010, 0.014, 0.028], gain: [0.90, 0.93, 0.99], gamma: [0.98, 0.98, 1.00], saturation: 0.55 },
 };
 
@@ -170,8 +163,10 @@ function smoothstep01(x) {
 }
 
 export function initThree(engine) {
-  const gfx = tierFromQuery();
-  const HIGH = gfx === 'high';
+  // HIGH is what this world is built with; `tier` is what it runs at now, which
+  // the frame-rate ladder can lower (setTier).
+  let tier = renderPlan().tier;
+  const HIGH = tier === 'high';
 
   const canvas = document.createElement('canvas');
   canvas.id = 'three-canvas';
@@ -185,8 +180,11 @@ export function initThree(engine) {
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping; // OutputPass applies this
-  renderer.toneMappingExposure = 1.1;
+  // Neutral, not ACES: ACES bleaches every bright colour toward white, which
+  // turned gold light and blue sky into milk. Neutral keeps the hue as painted
+  // and only rolls off the very top. OutputPass applies this on the high tier.
+  renderer.toneMapping = THREE.NeutralToneMapping;
+  renderer.toneMappingExposure = 1.25;
 
   const scene = new THREE.Scene();
   scene.background = null; // the sky dome paints every background pixel
@@ -278,6 +276,9 @@ export function initThree(engine) {
   // Grass tufts — the single biggest "this is a real place" lift for the prairie.
   const grass = createGrass({ terrain, tuftTexture: textures.grassTuftTexture() });
   scene.add(grass.group);
+  // Trees, rocks, brush and the far country of each stretch.
+  const scenery = createScenery({ terrain, textures, lowDetail: !HIGH });
+  scene.add(scenery.group);
 
   // Particle pool: weather (rain/snow/dust) + wagon dust + campfire embers.
   const vfx = createVfx();
@@ -331,15 +332,19 @@ export function initThree(engine) {
     scene.add(dressing);
     river = { water, dressing, absZ, setback, widthFt, waterY: bedY + 1.25 };
     grass.invalidate(); // re-seed tufts around the carved channel
+    scenery.invalidate();
     moving = false; // travel halts at a crossing
   }
   function exitRiver() {
     if (!river) return;
     scene.remove(river.water.group);
     scene.remove(river.dressing);
+    // The stones are a bare group: free them here. Their rock maps are shared and stay.
+    river.dressing.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); });
     river.water.dispose();
     terrain.setRiver(null);
     grass.invalidate();
+    scenery.invalidate();
     river = null;
     moving = !REDUCED_MOTION;
   }
@@ -380,30 +385,50 @@ export function initThree(engine) {
   }
 
   // ── Landmark (M5): fort / Chimney Rock / settlement / etc. The wagon halts
-  // outside; the landmark scene sits ahead of it (toward -Z), grounded on a
-  // leveled pad so a large stockade doesn't clip the rolling terrain.
-  let landmark = null; // { lm, worldZ }
+  // short of it, off to one side. landmarks.mjs says where the landmark stands;
+  // the ground from the camera to it is levelled so no hill hides it.
+  let landmark = null; // { lm }
+  // Wide enough to hold the camera, the wagon and the farthest landmark level.
+  function levelStage() {
+    const absZ = scrollZ - 11;
+    terrain.setFlatPad({ absZ, x: -7, radius: 70, y: terrain.heightAt(terrain.trailXAt(scrollZ), scrollZ) });
+  }
+  function mountLandmark(opts, padded) {
+    if (padded) levelStage();
+    const at = scrollZ;
+    const lm = createLandmark({
+      ...opts,
+      ground: padded ? toHex(arcSegment.palette.ground) : undefined,
+      // No tufts on the trail or under the caravan.
+      keepOff: (x, z) => Math.abs(x - terrain.trailXAt(at + z)) < 2.6 || (Math.abs(x) < 4 && z > -7 && z < 6),
+    });
+    const { x, z, radius } = lm.stage;
+    lm.group.position.set(x, terrain.heightAt(x, at + z), z);
+    scene.add(lm.group);
+    grass.invalidate();
+    // The landmark, and the sight line back past the wagon.
+    scenery.setClearing([
+      { x, absZ: at + z, radius },
+      { x: (x - 7) / 2, absZ: at + z / 2, radius: 12 },
+      { x: -5, absZ: at + 10, radius: 12 },
+    ]);
+    return lm;
+  }
+  function unmountLandmark(lm) {
+    scene.remove(lm.group);
+    lm.dispose();
+    terrain.setFlatPad(null);
+    grass.invalidate();
+    scenery.setClearing([]);
+  }
   function enterLandmark({ type = 'fort', name = 'Fort Kearney' } = {}) {
     if (landmark) exitLandmark();
     moving = false;
-    const worldZ = -16; // ahead of the parked wagon at world origin
-    const absZ = scrollZ + worldZ;
-    // Big structures get a level pad; natural rock formations sit on raw terrain.
-    const padded = type === 'fort' || type === 'settlement' || type === 'destination';
-    if (padded) terrain.setFlatPad({ absZ, x: 0, radius: 22, y: terrain.heightAt(0, absZ) });
-    const lm = createLandmark({ type, name, textures });
-    const gy = padded ? terrain.heightAt(0, absZ) : terrain.heightAt(0, absZ);
-    lm.group.position.set(0, gy, worldZ);
-    scene.add(lm.group);
-    grass.invalidate();
-    landmark = { lm, worldZ, padded };
+    landmark = { lm: mountLandmark({ type, name }, type !== 'river_crossing') };
   }
   function exitLandmark() {
     if (!landmark) return;
-    scene.remove(landmark.lm.group);
-    landmark.lm.dispose();
-    if (landmark.padded) terrain.setFlatPad(null);
-    grass.invalidate();
+    unmountLandmark(landmark.lm);
     landmark = null;
     moving = !REDUCED_MOTION;
   }
@@ -428,10 +453,19 @@ export function initThree(engine) {
       a.group.position.set(p.x, terrain.heightAt(p.x, absZ), p.z);
       a.group.rotation.y = p.x < 0 ? 0.6 : -0.5; // quartered toward the trail
       if (a.setPose) a.setPose(p.pose);
+      if (tier === 'low') bakeAnimalShadow(a, p.kind);
       scene.add(a.group);
-      animals.push({ a, phase: (p.x + p.z) * 0.1 });
+      animals.push({ a, kind: p.kind, phase: (p.x + p.z) * 0.1 });
     }
     hunting = { animals };
+  }
+  // Low tier: one baked blob each instead of a second (shadow) pass over every
+  // part. Four animals were 140 of this screen's draw calls.
+  function bakeAnimalShadow(a, kind) {
+    a.group.traverse((o) => { o.castShadow = false; });
+    const blob = kind === 'bison' ? createContactShadow(3.0, 1.5, 0.38) : createContactShadow(1.9, 0.9, 0.36);
+    blob.position.y = 0.05;
+    a.group.add(blob);
   }
   function exitHunting() {
     if (!hunting) return;
@@ -440,53 +474,60 @@ export function initThree(engine) {
     moving = !REDUCED_MOTION;
   }
 
-  // ── Death (M7): a trailside grave beside the halted wagon, somber mood. ──
-  let death = null; // { stone }
-  function enterDeath() {
+  // ── Death (M7): a grave on a rise off the trail, the party's two walkers
+  // standing over it and the wagon waiting behind.
+  let death = null; // { stone, saved }
+  function enterDeath({ name = 'Unknown', date = '', cause = '' } = {}) {
     if (death) exitDeath();
     moving = false;
-    const stone = createTombstone({ name: 'Pioneer', variant: 'headstone' });
-    const gx = 3.4, gz = -5.5;
+    const stone = createTombstone({ name, date, cause });
+    const gx = 8, gz = -4.5;
     const absZ = scrollZ + gz;
-    // A small flat pad gives the grave a bare-earth plot AND clears the
-    // foreground grass that would otherwise bury the headstone.
-    terrain.setFlatPad({ absZ, x: gx, radius: 5.5, y: terrain.heightAt(gx, absZ) });
-    stone.group.position.set(gx, terrain.heightAt(gx, absZ), gz);
-    stone.group.rotation.y = 0.4; // face the approaching camera
+    // One level plot for the grave, the mourners, the camera and the wagon.
+    const y = terrain.heightAt(terrain.trailXAt(scrollZ), scrollZ);
+    terrain.setFlatPad({ absZ, x: gx, radius: 16, y });
+    stone.group.position.set(gx, y, gz);
+    stone.group.rotation.y = Math.atan2(4.2, -1.5); // face the camera
     scene.add(stone.group);
+    // Walkers are caravan-local; their height follows the ground in pose().
+    const saved = walkers.map((w) => ({ x: w.group.position.x, z: w.group.position.z, rotY: w.group.rotation.y }));
+    [[6.3, -2.2], [5.5, -5.7]].forEach(([x, z], i) => {
+      const lx = x - terrain.trailXAt(scrollZ);
+      walkers[i].group.position.x = lx;
+      walkers[i].group.position.z = z;
+      walkers[i].group.rotation.y = Math.atan2(x - gx, z - gz); // a walker faces -Z
+    });
     grass.invalidate();
-    death = { stone };
+    scenery.setClearing([{ x: gx, absZ, radius: 9 }, { x: 0, absZ: scrollZ, radius: 6 }]);
+    death = { stone, saved };
   }
   function exitDeath() {
     if (!death) return;
     scene.remove(death.stone.group);
     death.stone.dispose();
+    walkers.forEach((w, i) => {
+      const { x, z, rotY } = death.saved[i];
+      w.group.position.x = x;
+      w.group.position.z = z;
+      w.group.rotation.y = rotY;
+    });
     terrain.setFlatPad(null);
     grass.invalidate();
+    scenery.setClearing([]);
     death = null;
     moving = !REDUCED_MOTION;
   }
 
-  // ── Arrival (M7): Oregon City vista — the destination landmark. ──
+  // ── Arrival (M7): Oregon City in its valley — the destination landmark. ──
   let arrival = null;
   function enterArrival() {
     if (arrival) exitArrival();
     moving = false;
-    const worldZ = -18;
-    const absZ = scrollZ + worldZ;
-    terrain.setFlatPad({ absZ, x: 0, radius: 26, y: terrain.heightAt(0, absZ) });
-    const lm = createLandmark({ type: 'destination', name: 'Oregon City' });
-    lm.group.position.set(0, terrain.heightAt(0, absZ), worldZ);
-    scene.add(lm.group);
-    grass.invalidate();
-    arrival = { lm };
+    arrival = { lm: mountLandmark({ type: 'destination', name: 'Oregon City', view: 'arrival' }, true) };
   }
   function exitArrival() {
     if (!arrival) return;
-    scene.remove(arrival.lm.group);
-    arrival.lm.dispose();
-    terrain.setFlatPad(null);
-    grass.invalidate();
+    unmountLandmark(arrival.lm);
     arrival = null;
     moving = !REDUCED_MOTION;
   }
@@ -520,11 +561,13 @@ export function initThree(engine) {
     // The quantised half of the terrain blend rewrites vertex heights; grass is
     // scattered on terrain.heightAt(), so it has to re-seed on the same step or
     // tufts hang above (or sink into) the new ground.
-    if (terrain.setBiomeBlend(a, b, t)) grass.invalidate();
+    if (terrain.setBiomeBlend(a, b, t)) { grass.invalidate(); scenery.invalidate(); }
+    scenery.setSegmentBlend(a, b, t);
     sky.setSegmentTint(a, b, t);
     _farA.setHex(toHex(a.palette.far));
     _farB.setHex(toHex(b.palette.far));
     backstop.material.color.copy(_farA).lerp(_farB, t);
+    backstop.position.y = -9; // under the deepest valley: at -4 it showed as dark green pools
     // Tufts follow the segment ground chromaticity (0.65 keeps some green life
     // in every biome — full mix reads as dead AstroTurf on the alkali divide).
     _grassA.setHex(toHex(a.palette.ground));
@@ -548,38 +591,34 @@ export function initThree(engine) {
   // player — the procedural wagon is already on screen and simply stays.
   // Imported lazily so a loader that fails to fetch costs the model, not the
   // whole 3D layer.
-  import('./hero-models.mjs')
-    .then((m) => m.loadModel('/assets/models/wagon.glb'))
-    .then((root) => { if (!killed) wagon.adoptModel(root); })
-    .catch((err) => console.info('3D wagon model not used; keeping the built-in wagon:', err?.message || err));
+  const adopt = (what, file, rig) => import('./hero-models.mjs')
+    .then((m) => m.loadModel(`/assets/models/${file}.glb`))
+    .then((root) => { if (!killed) rig.adoptModel(root); })
+    .catch((err) => console.info(`3D ${what} model not used; keeping the built-in ${what}:`, err?.message || err));
+  adopt('wagon', 'wagon', wagon);
 
-  // Yoked pair + pole reaching back toward the wagon tongue.
+  // Yoked pair, with the pole reaching back to the wagon's hitch.
   const team = createOxTeam({ outline: HIGH });
   team.group.position.set(0, 0, -3.0);
   caravan.add(team.group);
+  adopt('ox', 'ox', team);
 
   const walkers = [
     createPioneer({ hat: 'felt', outline: HIGH }),
     createPioneer({ hat: 'bonnet', dress: true, outline: HIGH }),
   ];
-  walkers[0].group.position.set(2.0, 0, 1.2);
-  walkers[1].group.position.set(-2.4, 0, 3.2);
+  walkers[0].group.position.set(-0.7, 0, 3.1); // behind the tailgate on the camera side: the wagon bed hides him anywhere else
+  walkers[1].group.position.set(-2.2, 0, 3.1); // her skirt stays inside the caravan's 2.6 half-width
   for (const w of walkers) caravan.add(w.group);
+  adopt('pioneer', 'pioneer-man', walkers[0]);
+  adopt('pioneer', 'pioneer-woman', walkers[1]);
 
-  // Baked contact shadows under every ground-contact object (cheap AO, §5a #2).
-  const wagonShadow = createContactShadow(2.8, 5.0, 0.4);
+  // Baked contact shadow under the wagon (cheap AO, §5a #2), leaning with it.
+  // Oxen and walkers carry their own.
+  const wagonShadow = createContactShadow(5.0, 2.8, 0.4);
   wagonShadow.position.y = 0.04;
-  caravan.add(wagonShadow);
-  const teamShadow = createContactShadow(2.6, 3.2, 0.36);
-  teamShadow.position.set(0, 0.04, -3.0);
-  caravan.add(teamShadow);
-  const walkerShadows = [];
-  for (const w of walkers) {
-    const s = createContactShadow(0.8, 0.8, 0.34);
-    s.position.set(w.group.position.x, 0.04, w.group.position.z);
-    caravan.add(s);
-    walkerShadows.push(s);
-  }
+  wagon.group.add(wagonShadow);
+  const _hitch = new THREE.Vector3();
 
   // ── Post: RenderPass → UnrealBloom → OutputPass(ACES) → grade. No pmndrs. ──
   let composer = null;
@@ -615,14 +654,25 @@ export function initThree(engine) {
       : new THREE.Fog(LINEAR_FOG_HEX, baseFogNear, baseFogFar);
   }
 
+  // The low graphics tier has no post chain, and phones run it, so the horror
+  // tone would lose its crushed, drained look exactly where most players are.
+  // There the browser does the grade instead: index.html desaturates and dims
+  // the canvas and lays a vignette over it while this class is set. Only the
+  // horror tone pays for it; the other tones stay unfiltered on the low tier.
+  function syncCssGrade() {
+    document.body.classList.toggle('three-crush', !composer && gradeTier === 'high');
+  }
+
   function setGrade(tier) {
     gradeTier = tier in GRADE_TIERS ? tier : 'medium';
     // The tier is one look, not three independent knobs: the grade pass, the
     // sky/fog palette clamp, the fog model and the camera spot all move together
     // or the horror tier reads as "someone turned the brightness down".
     sky.setTone(gradeTier);
+    scenery.setTone(gradeTier);
     setDread(gradeTier === 'high');
     syncFog();
+    syncCssGrade();
     if (!gradePass) return;
     const g = GRADE_TIERS[gradeTier];
     const u = gradePass.uniforms;
@@ -636,7 +686,9 @@ export function initThree(engine) {
 
   function resize() {
     const w = window.innerWidth, h = window.innerHeight;
-    camera.aspect = w / h; camera.updateProjectionMatrix();
+    camera.aspect = w / h;
+    camera.fov = fitFov(framing.fov);
+    camera.updateProjectionMatrix();
     renderer.setSize(w, h);
     if (composer) composer.setSize(w, h);
     // Grain is hashed per DEVICE pixel, so the grade pass wants the drawing
@@ -653,17 +705,22 @@ export function initThree(engine) {
   // A lost context draws nothing, so step aside (the 2D scenery comes back via
   // three/active.mjs) until the browser hands the context back.
   let contextLost = false;
+  let lostTimer = 0; // gives up for this page load if the context stays gone
+  const CONTEXT_WAIT_MS = 5000;
   canvas.addEventListener('webglcontextlost', (e) => {
     e.preventDefault();
     contextLost = true;
+    clearTimeout(lostTimer);
+    lostTimer = setTimeout(() => downgrade({ store: false }), CONTEXT_WAIT_MS);
     canvas.style.display = 'none';
     document.body.classList.remove('three-on');
   }, false);
   canvas.addEventListener('webglcontextrestored', () => {
     contextLost = false;
+    clearTimeout(lostTimer);
     if (killed) return;
     resize(); // the new context starts with default buffers and viewport
-    warmupLeft = WARMUP_FRAMES; // every shader recompiles; do not judge fps on that
+    rearmGate(); // every shader recompiles; do not judge fps on that
     if (visible) { canvas.style.display = 'block'; document.body.classList.add('three-on'); }
   }, false);
 
@@ -671,33 +728,40 @@ export function initThree(engine) {
   // Sun/hemi/fog COLOR all derive from the sky palette at todT, so a preset is
   // just framing + atmosphere depth + the fixed sun position on its arc.
   // Every preset re-states every knob — order independence is load-bearing.
-  let todT = 0.34;
+  // t null = the hour of the stretch of trail the party is on (sky.mjs LOOKS).
+  // Landmarks and the arrival are part of that same day, so they take it too,
+  // whatever their own t says; night and death keep their fixed hour.
+  const STRETCH_LIT = new Set(['travel', 'river', 'hunting', 'fort', 'arrival']);
+  let todT = null;
   const PRESETS = {
     // Front-quarter view: ox team leads into frame-left, wagon right-of-center
     // (rule of thirds), trail receding diagonally — not down the lens axis.
     // Fog far stays INSIDE the terrain band's Z extent (5×60u chunks) so the
     // world edge is always behind haze, never a visible hard line.
-    travel: { t: 0.40, fov: 38, cam: [-7.0, 2.9, -7.5], look: [1.2, 1.5, 0.5], fog: [50, 240], lantern: 3.2 },
+    // Only the heading and the lens height are used from cam/look: seatCamera
+    // works out the distance and tilt that fit the whole caravan (fit: true).
+    travel: { t: null, fov: 38, cam: [-11.0, 2.3, -6.2], look: [0, 1.5, -0.6], fog: [50, 240], lantern: 3.2, fit: true },
     // Elevated establishing shot from the near bank: high enough to look INTO
     // the channel (a grazing camera sees only the far foam shelf, never the
-    // deep teal strip), halted wagon frame-left, noon sun for glints (§5a).
-    river: { t: 0.52, fov: 40, cam: [10, 5.6, 4.0], look: [-4.5, -0.2, -10], fog: [40, 220], lantern: 3.2 },
-    // Low hero angle looking up at the palisade gate, wagon small in the
-    // foreground for scale (§5a). Fort sits at worldZ=-16; camera offset to one
-    // side so the gate mouth and one side wall both read (not a flat-on shot).
-    fort: { t: 0.60, fov: 44, cam: [4.5, 2.6, 7.5], look: [-1.0, 3.0, -14], fog: [50, 260], lantern: 3.2 },
-    // Tight, intimate, slightly high angle looking down at the fire circle
-    // beside the wagon (§5a): fire frame-left as the only key, wagon behind.
-    night: { t: 0.005, fov: 40, cam: [-7.5, 3.4, 5.5], look: [-2.6, 0.7, 1.2], fog: [16, 90], lantern: 6 },
-    // Hunting: golden-hour meadow, camera across the open ground at the grazing
-    // game (deer/bison sit at z -14..-25), low and wide.
-    hunting: { t: 0.46, fov: 46, cam: [11, 3.0, 3], look: [-3, 0.9, -18], fog: [60, 280], lantern: 3.2 },
-    // Death: grey, overcast, desaturated; the grave foreground-center with the
-    // wagon behind-left. Somber, low-key (mood applied in pose()).
-    death: { t: 0.30, fov: 36, cam: [5.6, 1.25, -1.8], look: [3.4, 0.55, -5.5], fog: [28, 150], lantern: 3.2 },
-    // Arrival: warm golden hour, welcoming wide vista of Oregon City. Camera
-    // raised to look OVER the near meadow grass at the settlement.
-    arrival: { t: 0.66, fov: 42, cam: [7, 4.8, 11], look: [-0.5, 2.2, -16], fog: [55, 300], lantern: 3.2 },
+    // deep teal strip), halted wagon frame-left, sun ahead for glints (§5a).
+    river: { t: null, fov: 40, cam: [10.5, 6.2, 7.5], look: [-3.6, -0.4, -8.5], fog: [40, 220], lantern: 3.2 },
+    // Every landmark screen: a low, level look past the small wagon (right) to
+    // the landmark, which landmarks.mjs stages left of centre in the band the
+    // 2D title and text panel leave clear.
+    fort: { t: 0.50, fov: 44, cam: [-7, 3.4, 24], look: [-7, 1.4, -16], fog: [70, 330], lantern: 3.2 },
+    // Intimate, just over seated eye level: the fire circle, the whole wagon
+    // behind it and stars above (§5a). The fire is the only warm light.
+    night: { t: 0.005, fov: 40, cam: [-9.5, 2.6, 6.5], look: [-1.6, 1.5, 0.4], fog: [16, 90], lantern: 6 },
+    // Hunting: open meadow, camera across the open ground at the grazing
+    // game (deer/bison sit at z -14..-25), low and wide, standing ahead of the
+    // team so no half a wagon hangs in at the edge.
+    hunting: { t: null, fov: 46, cam: [11, 3.0, -1], look: [1.3, 0.9, -18.5], fog: [60, 280], lantern: 3.2 },
+    // Death: grey and overcast (mood applied in pose()); the grave marker fills
+    // the middle of the frame, mourners and wagon behind it.
+    death: { t: 0.44, fov: 36, cam: [12.2, 1.9, -6.0], look: [8, 0.82, -4.5], fog: [28, 150], lantern: 3.2 },
+    // Arrival: warm afternoon, looking down the valley at Oregon City, which
+    // stands right of the survivor and score panels.
+    arrival: { t: 0.62, fov: 42, cam: [-4, 10, 22], look: [-4, 3.3, -18], fog: [90, 360], lantern: 3.2 },
   };
   // Weather mood: storms grey the sky + pull fog in + emit particles, all from
   // one call, applied in pose() so live + frozen frames match.
@@ -738,12 +802,12 @@ export function initThree(engine) {
     else if (name !== 'fort' && landmark) exitLandmark();
     // Each remaining mounted scene is owned by its matching preset.
     if (name === 'hunting' && !hunting) enterHunting(); else if (name !== 'hunting' && hunting) exitHunting();
-    if (name === 'death' && !death) enterDeath(); else if (name !== 'death' && death) exitDeath();
+    if (name === 'death' && (!death || 'name' in opts)) enterDeath(opts); else if (name !== 'death' && death) exitDeath();
     if (name === 'arrival' && !arrival) enterArrival(); else if (name !== 'arrival' && arrival) exitArrival();
-    todT = p.t;
+    todT = STRETCH_LIT.has(framingNameOf(name)) ? null : p.t;
     framing = p;
-    framingName = PRESETS[name] ? name : 'travel';
-    camera.fov = p.fov;
+    framingName = framingNameOf(name);
+    camera.fov = fitFov(p.fov);
     camera.updateProjectionMatrix(); // pose() below seats the camera on the ground
     baseFogNear = p.fog[0];
     baseFogFar = p.fog[1];
@@ -754,6 +818,7 @@ export function initThree(engine) {
     audio.setScene(AUDIO_SCENE[name] || 'travel');
     audio.setMoving(moving);
     pose(scrollZ); // re-light + re-pose under the new preset immediately
+    rewarm(); // a new screen compiles and uploads; that is not the frame rate
   }
 
   // ── Animation: everything is a pure function of scrollZ (+ todT) ──
@@ -779,6 +844,19 @@ export function initThree(engine) {
   // frame is the exact pre-arc frame — the regression baseline.
   applyArc(0);
 
+  function framingNameOf(name) { return PRESETS[name] ? name : 'travel'; }
+
+  // The game's controls live in a 4:3 canvas centred in the window, so every
+  // framing is composed for that 4:3 box. A window at least that wide shows the
+  // preset's own field of view with extra land at the sides; a narrower one
+  // (phone held upright) opens the lens until the box holds the same picture,
+  // with extra sky above and ground below.
+  const GAME_ASPECT = 4 / 3;
+  function fitFov(fov) {
+    const narrow = Math.max(1, GAME_ASPECT / camera.aspect);
+    return THREE.MathUtils.radToDeg(2 * Math.atan(Math.tan(THREE.MathUtils.degToRad(fov / 2)) * narrow));
+  }
+
   // The presets are framings relative to level ground at height 0, but the
   // terrain rolls: at an arbitrary mile the subject can sit metres above or
   // below that, which used to leave the lens inside a hillside. Lift the whole
@@ -789,20 +867,78 @@ export function initThree(engine) {
   // by R lifts the line by R*(1-s) at fraction s of the way, hence the divide.
   // The last stretch is skipped: ground right beside a subject is the subject's
   // own footing, and no camera height would clear it.
-  function clearSightLine(d, target) {
+  function clearSightLine(d, target, margin = 1) {
     const c = camera.position;
     let raise = 0;
     for (let i = 0; i <= SIGHT_STEPS; i++) {
       const s = (i / SIGHT_STEPS) * 0.85;
       const ground = terrain.heightAt(c.x + (target.x - c.x) * s, d + c.z + (target.z - c.z) * s);
       const line = c.y + (target.y - c.y) * s;
-      raise = Math.max(raise, (ground + 1 - s - line) / (1 - s));
+      raise = Math.max(raise, (ground + margin * (1 - s) - line) / (1 - s));
     }
     return raise;
   }
 
+  // The caravan's fixed footprint: x within 2.6 of the trail, ox heads at -4.8,
+  // rear walker at +3.6, 2.7 tall.
+  const CARAVAN = { x: 2.6, front: -4.8, rear: 3.6, top: 2.7 };
+  // What the lens must have a clear line to: [x, z] on the footprint, at chest
+  // height over whichever is higher, the trail or the ground right there.
+  const CARAVAN_SIGHT = [[-0.9, -4.6], [0.9, -4.6], [0, -2.6], [0, 0.6], [-1, 1.8], [2.2, 1.2], [-2.2, 3.1], [-0.7, 3.1]];
+  // Where the caravan may stand in the game's 4:3 box, -1..1. The controls take
+  // the top 80 and bottom 110 of 480 px, which leaves -0.54 to 0.67.
+  const SAFE = { x: 0.93, bottom: -0.5, top: 0.63 };
+
+  // The travel shot: fixed heading, everything else solved. Stand far enough
+  // back, high enough and tilted just enough that the whole footprint sits in
+  // the safe box with its feet near the bottom, which leaves the most sky.
+  // Smooth in d, so the live camera glides as the hills go by.
+  function seatOnCaravan(d) {
+    const p = framing;
+    let hx = p.look[0] - p.cam[0], hz = p.look[2] - p.cam[2];
+    const reach = Math.hypot(hx, hz);
+    hx /= reach; hz /= reach;                    // heading; right of it is (-hz, hx)
+    const tanV = Math.tan(THREE.MathUtils.degToRad(p.fov / 2));
+    const cx = caravan.position.x, cy = caravan.position.y;
+    const mid = (CARAVAN.front + CARAVAN.rear) / 2;
+    let back = reach, slide = 0, tilt = 0;
+    for (let pass = 0; pass < 5; pass++) {
+      const c = camera.position;
+      c.set(cx - hx * back - hz * slide, cy + p.cam[1], mid - hz * back + hx * slide);
+      let raise = 0;
+      for (const [x, z] of CARAVAN_SIGHT) {
+        _target.set(cx + x, Math.max(cy, terrain.heightAt(cx + x, d + z)) + 1.1, z);
+        raise = Math.max(raise, clearSightLine(d, _target, 0.3));
+      }
+      c.y += raise;
+      let low = Infinity, high = -Infinity;
+      for (let i = 0; i < 8; i++) {
+        const x = cx + (i & 1 ? CARAVAN.x : -CARAVAN.x) - c.x, z = (i & 2 ? CARAVAN.front : CARAVAN.rear) - c.z;
+        const rise = Math.atan2(cy + (i & 4 ? CARAVAN.top : 0) - c.y, x * hx + z * hz);
+        low = Math.min(low, rise); high = Math.max(high, rise);
+      }
+      tilt = -low + Math.atan(SAFE.bottom * tanV);   // lowest corner on the bottom line
+      let left = Infinity, right = -Infinity;
+      for (let i = 0; i < 8; i++) {
+        const x = cx + (i & 1 ? CARAVAN.x : -CARAVAN.x) - c.x, z = (i & 2 ? CARAVAN.front : CARAVAN.rear) - c.z;
+        const y = cy + (i & 4 ? CARAVAN.top : 0) - c.y, along = x * hx + z * hz;
+        const at = (z * hx - x * hz) / ((along * Math.cos(tilt) - y * Math.sin(tilt)) * tanV * GAME_ASPECT);
+        left = Math.min(left, at); right = Math.max(right, at);
+      }
+      if (pass === 4) break;
+      const wide = (right - left) / 2 / SAFE.x;
+      const tall = (Math.tan(high + tilt) / tanV - SAFE.bottom) / (SAFE.top - SAFE.bottom);
+      slide += (left + right) / 2 * back * tanV * GAME_ASPECT;
+      back *= Math.max(wide, tall);
+    }
+    const c = camera.position;
+    _look.set(c.x + hx, c.y - Math.tan(tilt), c.z + hz);
+    camera.lookAt(_look);
+  }
+
   function seatCamera(d) {
     const p = framing;
+    if (p.fit) { seatOnCaravan(d); return; }
     const lift = framingName === 'river'
       ? caravan.position.y
       : terrain.heightAt(p.look[0], d + p.look[2]);
@@ -823,36 +959,43 @@ export function initThree(engine) {
   function pose(d) {
     terrain.update(0, d);
     grass.update(d);
+    scenery.update(d);
     // The caravan tracks the trail's sway/height at its own absolute position.
     const tx = terrain.trailXAt(d);
     caravan.position.set(tx, terrain.heightAt(tx, d), 0);
-    // Walkers are off to the side, where the ground is higher or lower than under
-    // the wagon. At camp they sit level with the fire.
-    walkers.forEach(({ group: g }, i) => {
-      const y = camp ? 0 : terrain.heightAt(tx + g.position.x, d + g.position.z) - caravan.position.y;
-      g.position.y = y;
-      walkerShadows[i].position.y = y + 0.04;
-    });
+    // Wheels, hooves and feet each stand on the ground under them, which is
+    // higher or lower than under the caravan's middle. Camp is level: everything
+    // there is placed around the fire. Parked screens stand still, not mid-step.
+    const ground = (x, z) => (camp ? 0 : terrain.heightAt(tx + x, d + z) - caravan.position.y);
+    const still = !!(river || camp || landmark || hunting || death || arrival);
     seatCamera(d);
-    wagon.setPhase(d);
-    team.setPhase(d);
-    walkers[0].setPhase(d + 0.2);
-    walkers[1].setPhase(d + 1.1);
+    wagon.setPhase(d, { ground });
+    team.setPhase(d, { ground, still, hitch: wagon.hitchPoint(_hitch) });
+    walkers.forEach((w, i) => {
+      const p = w.group.position;
+      p.y = ground(p.x, p.z);
+      // Walkers face up the trail; at camp they turn to the fire.
+      if (camp) w.group.rotation.y = Math.atan2(p.x - camp.fire.group.position.x, p.z - camp.fire.group.position.z);
+      w.setPhase(d + (i ? 1.1 : 0.2), { ground, still });
+    });
     // Overcast darkens the dome + lights BEFORE the sky writes them — driven by
     // weather, or forced grey for the somber death scene.
     let ov = OVERCAST_BY_KIND[weatherKind] * weatherIntensity;
     let ovTint = OVERCAST_TINT[weatherKind];
     if (death) { ov = Math.max(ov, 0.6); ovTint = DEATH_GREY; }
     sky.setOvercast(ov, ovTint);
+    // Sun, clouds and key light hang relative to where the camera looks.
+    sky.setView(_look.x - camera.position.x, _look.z - camera.position.z);
     // scrollZ drives the ridge/hill silhouette rings' parallax drift, so the
     // horizon slides at a fraction of the foreground's speed instead of being
     // painted on. Same d as setPhase — one motion clock for the whole world.
     sky.update(0, todT, camera.position, d);
     sky.applyTo({ sun, hemi, scene }, todT);
     const sunDir = sky.sunDirAt(todT);
+    const hourSun = sky.sunDirAt(sky.hourAt(todT));
     // Lantern rides the sun (§A7): dead glass while the sun is up, burning from
     // dusk through night. Ramps in as the sun drops through ~16° of elevation.
-    const duskness = 1 - smoothstep01((sunDir.y - 0.02) / 0.26);
+    const duskness = 1 - smoothstep01((hourSun.y - 0.02) / 0.26);
     wagon.setLantern(duskness);
     wagon.lantern.material.emissiveIntensity *= lanternGain;
     // Weather pulls fog in (denser air). A dust storm collapses visibility to a
@@ -879,7 +1022,7 @@ export function initThree(engine) {
     // Re-anchor the sun close to the caravan so the ortho shadow frustum
     // (near 1 / far 120) actually contains the world — sky.applyTo parks it
     // 200u out on the sun arc, far outside the shadow camera.
-    sun.position.copy(sunDir).multiplyScalar(34);
+    sun.position.copy(sky.keyDir).multiplyScalar(34);
     sun.target.position.set(0, 0, 0);
     // Rig the dread cone to the camera from the camera's own quaternion rather
     // than parenting it: the camera is never added to the scene graph (RenderPass
@@ -917,6 +1060,9 @@ export function initThree(engine) {
   renderer.info.autoReset = false;
   function renderOnce() {
     renderer.info.reset();
+    // The context's own flag turns before the webglcontextlost event arrives,
+    // and three.js throws on a shader it first meets in that gap.
+    if (renderer.getContext().isContextLost()) return { calls: 0, triangles: 0 };
     if (composer) composer.render(); else renderer.render(scene, camera);
     return { calls: renderer.info.render.calls, triangles: renderer.info.render.triangles };
   }
@@ -925,33 +1071,89 @@ export function initThree(engine) {
   let lastDustAt = 0; // scrollZ of the last dust kick — distance-gated, not time-gated
   let fxTime = 0; // water flows even while the wagon is halted at the bank
 
-  // ── FPS auto-downgrade (DEC-B kill-gate safety net). The >=30fps gate was
-  // never measured on real GPUs, and desktop gets 3D by default — a weak GPU
-  // faceplants with no way out. Measure real rendered fps over a window; if the
-  // average stays below DOWNGRADE_FPS for DOWNGRADE_BAD_WINDOWS *consecutive*
-  // windows (hysteresis — one transient stall must not permanently demote a
-  // capable GPU), kill the 3D loop, reveal the 2D game underneath, and persist
-  // render mode to '2d' so the next load skips 3D.
+  // ── Frame-rate ladder: high → low in place → 2D. Measure real rendered fps over
+  // a window; DOWNGRADE_BAD_WINDOWS *consecutive* windows under DOWNGRADE_FPS
+  // (one transient stall must not demote a capable GPU) take one step down. No
+  // step reloads the page, so the run is never lost.
   const DOWNGRADE_FPS = 24;
-  const DOWNGRADE_BAD_WINDOWS = 3; // consecutive sub-target windows before downgrading
+  const DOWNGRADE_BAD_WINDOWS = 3; // consecutive sub-target windows before a step
   const WARMUP_FRAMES = 30; // ignore shader-compile spikes on the first ~0.5s
   const SAMPLE_SECS = 3; // window of sampled render time before deciding
+  const LONG_FRAME = 0.1; // seconds
   const fpsGate = makeFpsGate({ targetFps: DOWNGRADE_FPS, badWindowsToDowngrade: DOWNGRADE_BAD_WINDOWS });
   let warmupLeft = WARMUP_FRAMES;
   let sampleTime = 0; // accumulated dt over real rendered frames
   let sampleCount = 0; // rendered frames in the window
+  let longFrames = 0; // long frames in a row
   let killed = false; // stops the RAF loop once downgraded
   let rafId = 0; // last requestAnimationFrame handle (for cancelAnimationFrame)
   let downgraded = false; // one-shot guard on downgrade()
 
-  // Frees only what the post chain owns (the grade pass material + quad).
+  // Skip the next frames and drop the part-filled window. The streak of bad
+  // windows stays, or a slow machine that keeps changing screens never steps.
+  function rewarm() {
+    warmupLeft = WARMUP_FRAMES;
+    sampleTime = 0; sampleCount = 0; longFrames = 0;
+  }
+
+  // The renderer itself changed: start judging it from nothing.
+  function rearmGate() {
+    rewarm();
+    fpsGate.reset();
+  }
+
+  function sampleFrame(dt) {
+    if (downgraded) return;
+    if (warmupLeft > 0) { warmupLeft--; return; }
+    if (document.hidden) return;
+    // One or two long frames are a tab switch or a hitch and are dropped. A run
+    // of them is the machine's real speed, and under 10 fps every frame is one,
+    // however long: a machine under 1 fps needs the way down most of all.
+    longFrames = dt > LONG_FRAME ? longFrames + 1 : 0;
+    if (longFrames > 0 && longFrames < 3) return;
+    sampleTime += dt;
+    sampleCount++;
+    if (sampleTime < SAMPLE_SECS) return;
+    const avgFps = sampleCount / sampleTime;
+    sampleTime = 0; sampleCount = 0; // always re-arm the next window
+    if (!fpsGate.recordWindow(avgFps)) return;
+    if (tier === 'high') setTier('low'); else downgrade();
+  }
+
+  // Down only, while running: what the low tier never builds is switched off.
+  function setTier(next) {
+    if (next !== 'low' || tier === 'low' || killed) return;
+    tier = 'low';
+    disposePost(); // render straight to the canvas: it tone maps and encodes itself
+    syncCssGrade(); // the horror tone keeps its look without the post chain
+    renderer.setPixelRatio(1);
+    sun.shadow.mapSize.set(1024, 1024);
+    sun.shadow.map?.dispose(); // rebuilt at the new size on the next render
+    sun.shadow.map = null;
+    const box = sun.shadow.camera;
+    box.left = -40; box.right = 40; box.top = 40; box.bottom = -40;
+    box.updateProjectionMatrix();
+    sun.shadow.normalBias = 0.09;
+    sky.setQuality?.('low');
+    scenery?.setQuality?.('low');
+    wagon.setOutline?.(false);
+    team.setOutline?.(false);
+    walkers.forEach((w) => w.setOutline?.(false));
+    if (hunting) for (const h of hunting.animals) bakeAnimalShadow(h.a, h.kind); // stepped down mid-hunt
+    resize();
+    rearmGate();
+    console.warn(`3D stepped down to the low tier: sustained <${DOWNGRADE_FPS} fps.`);
+  }
+
+  // Frees only what the post chain owns (render targets and pass materials).
   // Scene geometry/materials/renderer survive downgrade() — accepted: the
   // hidden canvas stops rendering, and a full renderer teardown here risks
   // more than the memory it returns.
   function disposePost() {
-    if (!gradePass) return;
-    if (composer) composer.removePass(gradePass);
-    gradePass.dispose();
+    if (!composer) return;
+    for (const pass of composer.passes) pass.dispose?.();
+    composer.dispose();
+    composer = null;
     gradePass = null;
   }
 
@@ -963,19 +1165,19 @@ export function initThree(engine) {
     dread.dispose();
   }
 
-  function downgrade() {
+  // To 2D, in place. `store` keeps the next week's visits on 2D as well; a lost
+  // context is bad luck, not a slow machine, and is not stored.
+  function downgrade({ store = true } = {}) {
     if (downgraded) return;
     downgraded = true;
     killed = true; // frame() early-returns AND stops re-scheduling
     if (rafId) cancelAnimationFrame(rafId);
+    clearTimeout(lostTimer);
     disposePost();
     disposeDread();
     api.hide(); // free the GPU canvas; the 2D Kaplay layer keeps running under it
-    setRenderMode('2d'); // next load won't re-init 3D (render-mode.mjs try/catches)
-    console.warn(
-      `3D auto-downgraded to 2D: sustained <${DOWNGRADE_FPS} fps on this GPU. ` +
-      'Switch back via the in-game 3D toggle once on better hardware.',
-    );
+    noteFallback({ store });
+    console.warn('3D switched off; the game carries on in 2D.');
   }
 
   function frame() {
@@ -983,25 +1185,7 @@ export function initThree(engine) {
     rafId = requestAnimationFrame(frame);
     const dt = clock.getDelta();
     if (!visible || frozen || contextLost) return; // a lost context draws nothing: stand still
-    // Sample only real rendered frames (past the visible/frozen gate). Skip the
-    // warm-up (shader compiles), drop dt>0.1s artifacts (tab-switch / RAF
-    // throttle) and any frame while the tab is hidden, then decide once the
-    // window fills.
-    if (!downgraded) {
-      if (warmupLeft > 0) {
-        warmupLeft--;
-      } else if (!document.hidden && dt <= 0.1) {
-        sampleTime += dt;
-        sampleCount++;
-        if (sampleTime >= SAMPLE_SECS) {
-          const avgFps = sampleCount / sampleTime;
-          sampleTime = 0; sampleCount = 0; // always re-arm the next window
-          // Downgrade only after DOWNGRADE_BAD_WINDOWS consecutive bad windows;
-          // a single transient stall is absorbed and the streak resets.
-          if (fpsGate.recordWindow(avgFps)) downgrade();
-        }
-      }
-    }
+    sampleFrame(dt); // only real rendered frames: past the visible/frozen gate
     if (killed) return; // downgrade() may have just fired — skip this frame's render
     fxTime += dt;
     if (moving) scrollZ += WAGON_SPEED * dt;
@@ -1028,8 +1212,14 @@ export function initThree(engine) {
   pose(0); // build the first terrain band + light state eagerly
 
   const api = {
-    THREE, renderer, scene, camera, composer, gfx, sun, hemi,
-    terrain, sky, wagon, team, walkers, vfx,
+    THREE, renderer, scene, camera, sun, hemi,
+    get composer() { return composer; },
+    get tier() { return tier; },
+    get gfx() { return tier; },
+    setTier,
+    // Test seam: feeds the frame-rate ladder one frame time, in seconds.
+    sampleFrame,
+    terrain, scenery, sky, wagon, team, walkers, vfx,
     preset, renderOnce,
     get lantern() { return wagon.lantern; },
     // Once downgraded the renderer is dead for this page load: a later world
@@ -1048,6 +1238,9 @@ export function initThree(engine) {
     get scrollZ() { return scrollZ; },
     // 'glb' once the authored wagon has swapped in, else 'procedural'.
     get wagonModel() { return wagon.model; },
+    // The same for the ox team and the two walkers.
+    get teamModel() { return team.model; },
+    get walkerModels() { return walkers.map((w) => w.model); },
     // Give up on 3D for this page load (the frame-rate gate calls the same
     // function). The 2D game carries on underneath.
     downgrade() { downgrade(); },
@@ -1161,9 +1354,17 @@ export function initThree(engine) {
         case 'HUNTING':
           preset('hunting');
           break;
-        case 'DEATH':
-          preset('death');
+        case 'DEATH': {
+          const d = data || {};
+          const date = d.date || engine.currentDate;
+          preset('death', {
+            name: d.name || 'Unknown',
+            date: date ? engine.formatDate(date) : '',
+            // The same words death.js shows on the 2D stone.
+            cause: (d.cause || 'unknown causes').replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()),
+          });
           break;
+        }
         case 'ARRIVAL':
           preset('arrival');
           break;

@@ -15,7 +15,7 @@
 
 1. Read this file, then the plan file matching the task: `PLAN.md` (original architecture, 59-decision audit trail), `THREEJS_REBUILD_PLAN.md` (3D layer), `DIFFICULTY_SYSTEM_PLAN.md`, `RATE_LIMIT_SPEND_CAP_PLAN.md`, `BITTER_PATH_PLAN.md`/`BITTER_PATH_C3_PLAN.md` — `ls *.md` for the current set, it grows.
 2. `git status && git log --oneline -5`.
-3. `npx vitest run` — confirm green before and after (418 passed / 1 skipped across 26 files: 16 worker suites, 10 frontend suites mixing vitest and Playwright scene smokes).
+3. `npx vitest run` — confirm green before and after (605 passed / 1 skipped across 45 files: 18 worker suites, 27 frontend suites mixing vitest and Playwright scene smokes).
 4. State your understanding of the task before editing anything. Ask when uncertain — every time, not just when stuck. Prefer the smallest change that works; open a separate task before refactoring anything not asked for.
 
 **The things that matter most:**
@@ -24,7 +24,7 @@
 2. **HMAC-signed game state is the anti-cheat.** Every `GameState` blob is signed via HMAC-SHA256 (`worker/src/hmac.ts`). Client can't modify state, only send choices.
 3. **Three tone tiers are the product differentiator.** Low (classroom-safe), Medium (morally gray, default), High (psychological horror — the marketing hook). Never remove or water it down.
 4. **No database.** Client holds the signed state blob; journal in localStorage; only in-memory rate-limit counters server-side. Design choice for near-zero ops cost and horizontal scale, not a shortcut.
-5. **Two render paths share one GameState.** Kaplay (2D, CDN) always renders; a Three.js 3D world layer (`public/three/`, 14 modules, vendored under `public/vendor/three`) can render behind a transparent Kaplay canvas. `public/render-mode.mjs:shouldInit3D()` decides which, in strict precedence order: `?test` always forces 2D-only first (never break the scene-smoke harness) → explicit `mode==="2d"` forces off → explicit `mode==="3d"` forces on → default/"auto" is `hasGfx || isDesktop`, where `hasGfx` is the manual `?gfx` URL escape hatch and `isDesktop` is a **pointer-type media query** (`pointer:fine` and not `pointer:coarse`) — there is no WebGL capability check anywhere in this decision. A state→3D adapter drives 3D from the same signed GameState the 2D scenes use — no second source of truth. See `THREEJS_REBUILD_PLAN.md`.
+5. **3D is the game; 2D is the hidden backup. Both draw from one GameState.** Kaplay (2D, self-hosted) always runs the scenes and the HUD; the Three.js world (`public/three/`, 17 modules, vendored under `public/vendor/three`) renders behind a transparent Kaplay canvas and is what a player sees by default. There is no player-facing 2D/3D choice. `public/render-mode.mjs:decideRender()` decides once per page load, first match wins: `?test` → 2D (never break the scene-smoke harness) → `?gfx=off` → 2D → `?gfx=high|low` → 3D at that tier (and forget a stored fallback) → any other `?gfx` → 3D, tier picked for the device → a stored fallback (`ot_3d_fallback` in localStorage) younger than 7 days → 2D → otherwise 3D if a hardware-backed WebGL2 context can be made, else 2D. `autoTier()` puts touch-only devices and machines with ≤4 GB or ≤4 cores on the low tier. The frame-rate ladder (`public/three/fps-gate.mjs`) steps high → low → 2D and stores the fallback when it gives up. The low tier has no post chain: the horror tone keeps its look through the `three-crush` body class (CSS filter + vignette in `index.html`) — never let a tier soften the High tone. A state→3D adapter drives 3D from the same signed GameState the 2D scenes use — no second source of truth. Hero models (`public/assets/models/*.glb`, built by `scripts/blender/*.py`) swap in over procedural stand-ins that stay on screen if a file fails to load. See `THREEJS_REBUILD_PLAN.md` and `docs/plans/2026-12-23-3d-default.md`.
 6. **GameState carries a delayed-effects queue.** `state.simulation.pending_effects: PendingEffect[]` (`worker/src/types.ts`, capped at `MAX_PENDING_EFFECTS` in `state.ts`) lets the LLM emit consequences that resolve on a later day. Same rule as everything else in GameState: add/remove a field on one side without updating the other and `deepCanonicalize()` breaks HMAC verification silently.
 
 **Forbidden — Claude Code must not:**
@@ -64,12 +64,12 @@ Base stack — Cloudflare Worker + Pages, Kaplay 2D vanilla-JS frontend, `claude
 - AI: `worker/src/anthropic.ts` (`callAnthropic()`, `parseEventResponse()`, `FALLBACK_EVENTS`), `prompt-assembly.ts`/`prompt-templates.ts` (prompt builder + per-tier system prompts, incl. `buildBitterPathSituationalHint()`), `context-loader.ts` (lookups into `historical-context.json`).
 - Anti-cheat: `worker/src/hmac.ts` (`signState()`, `verifyState()`, `deepCanonicalize()`).
 - Money/rate-limits: `worker/src/paid-guard.ts`. Scoring: `worker/src/scoring.ts`. Share links: `worker/src/share-stub.ts`.
-- `worker/tests/` — 16 vitest suites (one per module above, plus `handleCamp`, `handlers`, `paid-guard-integration`, `palette`, `delayed-effects`).
+- `worker/tests/` — 18 vitest suites (one per module above, plus `handleCamp`, `handlers`, `paid-guard-integration`, `palette`, `delayed-effects`).
 - Frontend entry: `public/index.html` (shell + import map), `public/engine.js` (`GameEngine` — hardcodes prod worker URL, override to `http://localhost:8787` for local dev), `public/main.js` (Kaplay init, scene registration, CDN fallback, 3D init gate).
 - 2D primitives: `public/lib/draw.mjs` (canonical renderer since the 2026-06-11 graphics pass — don't port from `mockups/primitive-mockup.html`, which lags), plus `hud.mjs`, `tone.mjs`, `palette.mjs`.
-- 3D layer: `public/three/` (14 modules: terrain/sky/water/fauna/grass/camp/landmarks/textures/markers/vfx/audio/models/bootstrap/fps-gate), `public/vendor/three/` (vendored, no npm install), `public/render-mode.mjs` (2D/3D toggle, see Orientation §5).
+- 3D layer: `public/three/` (17 modules: terrain/sky/water/fauna/grass/camp/landmarks/scenery/scenery-textures/textures/markers/vfx/models/hero-models/active/bootstrap/fps-gate), `public/vendor/three/` (vendored, no npm install), `public/render-mode.mjs` (which renderer a page load gets, see Orientation §5), `public/assets/models/` (wagon, ox, pioneer .glb files; sources in `scripts/blender/`).
 - Scenes: `public/scenes/` — 17 files, one per scene, each exports `register(k, engine)`.
-- `test/frontend/` — 10 suites (vitest + Playwright): scene smokes, three-adapter, render-mode, fps-gate, share/camp flows.
+- `test/frontend/` — 27 suites (vitest + Playwright): scene smokes, three-adapter, render-mode, fps-gate, share/camp flows, and the 3D suites (`three-*.test.ts`, `sw-3d-files`).
 - Deploy: `scripts/deploy-pages.sh`, `scripts/deploy-smoke.mjs`. `wrangler.toml` — `main = worker/src/index.ts`, ratelimits, cron canary, share routes.
 
 **Rules of the road:**
@@ -174,7 +174,7 @@ System prompts per tier in `prompt-templates.ts`; user prompt assembled in `prom
   - Worker only: `bun run deploy:worker`. Pages only: `bun run deploy:pages`. Smoke only (no deploy): `bun run deploy:smoke`.
   - Health check: `curl -sf https://trail.osi-cyber.com` returns 200.
   - No CI, no git-provider auto-deploy — manual, run from repo root.
-- **Tests:** `npx vitest run` (or `bun run test`) — must be green (418 passed / 1 skipped) before committing.
+- **Tests:** `npx vitest run` (or `bun run test`) — must be green (605 passed / 1 skipped) before committing.
 - **Local dev:** `npx wrangler dev` (worker on :8787) + `npx serve public`. Override `engine.js`'s hardcoded prod URL to `http://localhost:8787` manually.
 - **CORS:** `ALLOWED_ORIGIN` env var is read but unset in `wrangler.toml` → defaults to `*`. Set explicitly if origin restriction is needed.
 - **Active branch:** `kaplay-rebuild`. `master` still holds the old ASCII terminal UI and is the Pages `production_branch`.
