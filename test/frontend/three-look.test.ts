@@ -16,7 +16,9 @@ const SHAPES: Array<[string, number, number]> = [
   ["wide desktop", 1280, 800], ["4:3", 1024, 768], ["phone landscape", 915, 412], ["phone portrait", 412, 915],
 ];
 
-describe("3D look: light, sky and camera", () => {
+// Drawn in software (CI, OT_GPU=0) a frozen frame costs seconds, and a test that
+// runs out of time keeps drawing into the next one's pictures.
+describe("3D look: light, sky and camera", { timeout: GPU_ARGS ? 30000 : 180000 }, () => {
   let h: Harness;
 
   beforeAll(async () => {

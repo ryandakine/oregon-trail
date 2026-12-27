@@ -12,7 +12,9 @@ const BOUNDARIES = [313, 460, 594, 874, 1074, 1424, 1674];
 // whole land planted at once reads tens of thousands.
 const HEIGHTS_PER_FRAME = 6000;
 
-describe("3D stretch borders", () => {
+// Graphics card only: drawn in software (CI, OT_GPU=0) the high-tier crossing
+// alone outruns its five-minute cap.
+describe.skipIf(!GPU_ARGS)("3D stretch borders", () => {
   let h: Harness;
 
   async function open(gfx: string) {

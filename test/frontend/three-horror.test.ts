@@ -213,7 +213,7 @@ describe("3D horror tone on the low tier", () => {
     expect(writes.storm).toBeLessThanOrEqual(1);
     expect(writes.grain).toBeGreaterThan(5);
     expect(writes.grain).toBeLessThanOrEqual(13);
-  });
+  }, GPU_ARGS ? 30000 : 90000); // thirty frozen frames: 28 s when drawn in software on CI
 
   it("nothing is laid over the game's own controls", async () => {
     await pose(low, 975, "storm");
