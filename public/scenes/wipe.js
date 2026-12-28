@@ -151,7 +151,9 @@ export default function register(k, engine) {
       k.color(100, 60, 60),
     ]);
 
-    const restart = () => engine.restart();
+    // Not while the newspaper is being written: a stray tap would end the run
+    // and the paper would then open over the title.
+    const restart = () => { if (!engine.busy) engine.restart(); };
     k.onKeyPress("enter", restart);
     // Tap anywhere that isn't a button restarts. Buttons' own onClick fires
     // first and doesn't restart, so a tap on Newspaper/Share won't also reset.

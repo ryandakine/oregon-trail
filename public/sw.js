@@ -30,6 +30,10 @@ const STATIC_ASSETS = [
   '/scenes/wipe.js',
   '/scenes/newspaper.js',
   '/scenes/share.js',
+  // main.js and the hunting screen import these and stop without them.
+  '/lib/wait-line.mjs',
+  '/lib/hunt-plan.mjs',
+  '/lib/hunt-field.mjs',
 ];
 const OPTIONAL_ASSETS = [
   '/lib/palette.mjs', // draw.mjs re-exports; must load before draw offline

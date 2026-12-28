@@ -288,6 +288,34 @@
       margin: 8px 0;
       text-align: left;
     }
+    /* The wait line (lib/wait-line.mjs): one small line at the foot of the 4:3
+       game frame while the server works. The picture behind it is never covered.
+       --frame is the height of that frame, which is centred in the window. */
+    #ai-loading {
+      --frame: min(100vh, 75vw);
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 250;
+      justify-content: center;
+      align-items: flex-end;
+      padding-bottom: calc(50vh - var(--frame) / 2 + var(--frame) * 0.105);
+    }
+    #ai-loading.on { display: flex; }
+    #ai-loading.through { pointer-events: none; }
+    #ai-loading p {
+      max-width: min(62vw, calc(var(--frame) * 0.84));
+      padding: 5px 14px;
+      border-radius: 999px;
+      background: rgba(24, 26, 44, 0.78);
+      color: #f5e6c8;
+      font: 700 max(12px, calc(var(--frame) * 0.029)) 'IBM Plex Mono', monospace;
+      text-align: center;
+      opacity: 0;
+      transition: opacity 0.3s;
+    }
+    #ai-loading.shown p { opacity: 1; }
+    @media (prefers-reduced-motion: reduce) { #ai-loading p { transition: none; } }
     /* Rotate-to-landscape hint. The game is a 4:3 landscape layout; in portrait
        it letterboxes into a thin band and the type shrinks. Show only on touch
        devices held in portrait — it auto-hides the moment the device rotates

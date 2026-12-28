@@ -271,6 +271,32 @@ describe("callCustomLLM — OpenAI-compatible local rig / Ollama integration", (
   });
 });
 
+describe("callLLM — one time limit for every try together", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("a model that fails slowly is given up on after ten seconds, not tried for twenty-five", async () => {
+    vi.useFakeTimers();
+    const run = vi.fn(() => new Promise((_, reject) => { setTimeout(() => reject(new Error("model overloaded")), 8000); }));
+    const started = Date.now();
+    const ended = callLLM("sys", "user", { AI: { run } } as any, { provider: "workers-ai", jsonMode: true })
+      .then(() => "answered", () => Date.now() - started);
+    await vi.runAllTimersAsync();
+    const took = await ended;
+    expect(took).toBeLessThanOrEqual(10000);
+    expect(run.mock.calls.length).toBeLessThanOrEqual(2);
+  });
+
+  it("a model that fails at once still gets its other tries", async () => {
+    const run = vi.fn()
+      .mockRejectedValueOnce(new Error("json mode not supported"))
+      .mockRejectedValueOnce(new Error("busy"))
+      .mockResolvedValueOnce({ response: '{"title":"Third time"}' });
+    const res = await callLLM("sys", "user", { AI: { run } } as any, { provider: "workers-ai", jsonMode: true });
+    expect(res.text).toBe('{"title":"Third time"}');
+    expect(run).toHaveBeenCalledTimes(3);
+  });
+});
+
 describe("callLLM — failover ladder", () => {
   const originalFetch = globalThis.fetch;
 

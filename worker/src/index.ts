@@ -30,6 +30,7 @@ import type {
 } from "./types";
 import { getLandmarkById, getSegmentForMile, getTotalTrailDistance } from "./context-loader";
 import ctx from "./historical-context.json";
+import { MAX_ROUNDS, huntHerd, rollHunt, scoreHunt } from "../../public/lib/hunt-plan.mjs";
 
 export interface Env {
   HMAC_SECRET: string;
@@ -1562,53 +1563,42 @@ export async function handleHunt(
     return jsonResponse({ error: "hunting_not_allowed" }, 400, origin);
   }
 
-  const ammoSpent = body.ammo_spent;
-  if (typeof ammoSpent !== "number" || ammoSpent <= 0) {
+  // The herd hangs on the signature the server itself makes for this state, not
+  // on the text that came in: a signature still verifies in other letter cases,
+  // and each spelling would have been a fresh herd.
+  const canonical = await signState(verified.state, env.HMAC_SECRET);
+
+  // A hunt with aimed shots says which animal each one hit; scoreHunt() counts
+  // the meat from the server's own copy of the herd. Without `shots` it is a
+  // copy of the game from before the shooting hunt, and gets the old dice.
+  const shots = body.shots;
+  if (shots !== undefined && !Array.isArray(shots)) {
+    return jsonResponse({ error: "invalid_shots" }, 400, origin);
+  }
+  const ammoSpent = shots ? shots.length : body.ammo_spent;
+  if (typeof ammoSpent !== "number" || !Number.isInteger(ammoSpent) || ammoSpent <= 0) {
     return jsonResponse({ error: "invalid_ammo_spent" }, 400, origin);
   }
   if (ammoSpent > verified.state.supplies.ammo) {
     return jsonResponse({ error: "insufficient_ammo" }, 400, origin);
+  }
+  if (shots && ammoSpent > MAX_ROUNDS) {
+    return jsonResponse({ error: `ammo_cap_exceeded: max ${MAX_ROUNDS} per hunt` }, 400, origin);
   }
   if (ammoSpent > 30) {
     return jsonResponse({ error: "ammo_cap_exceeded: max 30 per hunt" }, 400, origin);
   }
 
   const next = structuredClone(verified.state);
-  const hits = { rabbit: 0, deer: 0, buffalo: 0, miss: 0 };
-  let foodGained = 0;
-
-  for (let i = 0; i < ammoSpent; i++) {
-    const roll = Math.random();
-    if (roll < 0.4) {
-      hits.miss++;
-    } else if (roll < 0.7) {
-      hits.rabbit++;
-      foodGained += 5;
-    } else if (roll < 0.9) {
-      hits.deer++;
-      foodGained += 15;
-    } else {
-      hits.buffalo++;
-      foodGained += 40;
-    }
-  }
-
-  // Cap food per hunt
-  foodGained = Math.min(300, foodGained);
+  const results: HuntResult = shots ? scoreHunt(huntHerd(canonical), shots) : rollHunt(canonical, ammoSpent);
 
   // Apply: deduct ammo, add food, advance date +1 day
   next.supplies.ammo -= ammoSpent;
-  next.supplies.food += foodGained;
+  next.supplies.food += results.food_gained;
 
   const d = new Date(next.position.date + "T12:00:00Z");
   d.setUTCDate(d.getUTCDate() + 1);
   next.position.date = d.toISOString().split("T")[0];
-
-  const results: HuntResult = {
-    shots: ammoSpent,
-    hits,
-    food_gained: foodGained,
-  };
 
   const signature = await signState(next, env.HMAC_SECRET);
   return jsonResponse({

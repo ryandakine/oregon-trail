@@ -468,7 +468,10 @@ export interface LandmarkRequest {
 
 export interface HuntRequest {
   signed_state: SignedGameState;
+  /** Rounds, for a game without `shots`; with them the list's length counts. */
   ammo_spent: number;
+  /** Aimed shots in the order fired. Unchecked input: scoreHunt() judges each one. */
+  shots?: { t: number; animal: number | null }[];
 }
 
 export interface CampRequest {

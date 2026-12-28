@@ -9,6 +9,8 @@ export interface LLMOptions {
   provider?: LLMProvider;
   temperature?: number;
   jsonMode?: boolean;
+  /** Epoch ms after which no further try is started or waited for. */
+  deadline?: number;
 }
 
 export interface LLMResult {
@@ -20,6 +22,12 @@ const DEFAULT_WORKERS_AI_MODEL = "@cf/meta/llama-4-scout-17b-16e-instruct";
 const DEFAULT_CUSTOM_MODEL = "llama3.2:latest";
 const TIMEOUT_CUSTOM_MS = 6000;
 const TIMEOUT_WORKERS_AI_MS = 10000;
+// The player is watching the wagon roll for as long as this takes. Every try
+// together gets this long (8.5 s for the first and what is left for the rest);
+// then the handler's ready-made event is served. Without it a model that fails
+// slowly, instead of timing out, was tried four times over 25 seconds.
+export const LLM_BUDGET_MS = 10000;
+const MIN_RETRY_MS = 2000; // less than this is not worth a try
 
 /**
  * Resolve which LLM provider should serve the request.
@@ -119,9 +127,11 @@ export async function callWorkersAI(
   const maxTokens = opts?.maxTokens ?? 1024;
   const timeoutMs = opts?.timeout ?? TIMEOUT_WORKERS_AI_MS;
 
+  const left = (): number => (opts?.deadline === undefined ? Infinity : opts.deadline - Date.now());
+
   const runWithTimeout = async (payload: Record<string, unknown>): Promise<unknown> => {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const timer = setTimeout(() => controller.abort(), Math.max(0, Math.min(timeoutMs, left())));
     try {
       const runPromise = env.AI!.run(model, payload);
       const timeoutPromise = new Promise<never>((_, reject) => {
@@ -157,7 +167,7 @@ export async function callWorkersAI(
       const isTimeoutOrAbort =
         (err instanceof Error && (err.name === "AbortError" || /timed out/i.test(err.message))) ||
         /timed out|AbortError/i.test(String(err));
-      if (isTimeoutOrAbort) {
+      if (isTimeoutOrAbort || left() < MIN_RETRY_MS) {
         throw err;
       }
       // Retry once without response_format in case the model rejects json_object mode
@@ -292,16 +302,17 @@ export async function callLLM(
 
   if (provider === "workers-ai") {
     const firstTimeout = opts?.timeout ?? 8500;
+    const deadline = Date.now() + Math.max(LLM_BUDGET_MS, firstTimeout);
     try {
-      const text = await callWorkersAI(system, user, env, { ...opts, timeout: firstTimeout });
+      const text = await callWorkersAI(system, user, env, { ...opts, timeout: firstTimeout, deadline });
       return { text, provider: "workers-ai" };
     } catch (firstErr) {
       const isTimeout = /abort|timed out|timeout/i.test(String(firstErr));
-      if (isTimeout) throw firstErr;
+      if (isTimeout || deadline - Date.now() < MIN_RETRY_MS) throw firstErr;
       console.warn("workers_ai_retry", JSON.stringify({
         msg: String(firstErr).slice(0, 120),
       }));
-      const text = await callWorkersAI(system, user, env, { ...opts, timeout: 4500 });
+      const text = await callWorkersAI(system, user, env, { ...opts, timeout: 4500, deadline });
       return { text, provider: "workers-ai" };
     }
   }

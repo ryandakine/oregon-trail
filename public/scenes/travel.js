@@ -546,8 +546,22 @@ export default function register(k, engine) {
       // Forced renders (visual QA, smoke tests) have no game state; never
       // paint an error string onto the canvas in that case.
       if (!engine.gameState) return;
-      showFloatingText("Error: " + message);
+      // The browser's own words for a dropped line mean nothing to a player.
+      const dropped = /fetch|network|timeout|load failed|offline/i.test(String(message));
+      showFloatingText(dropped ? "The next day didn't load." : "Error: " + message);
     });
+
+    // A day that failed twice leaves nothing to set the wagon going again, so
+    // the player gets a button for it.
+    const clearRetry = () => k.destroyAll("day-retry");
+    engineOn("dayFailed", () => {
+      clearRetry();
+      if (!engine.gameState) return;
+      const again = () => { clearRetry(); engine.queueAdvance(0); };
+      addActionPill(k, { x: 240, y: 356, w: 160, h: 34, label: "(T) Try again", onClick: again, tag: "day-retry", z: 62 });
+    });
+    k.onKeyPress("t", () => { if (k.get("day-retry").length) { clearRetry(); engine.queueAdvance(0); } });
+    engineOn("loading", (on) => { if (on) clearRetry(); });
 
     // ── Travel HUD action pills (touch + keyboard affordances) ──
     // Bottom-left: (H) Hunt. Bottom-right: (P) Pause, with (M) Sound/Muted
@@ -557,15 +571,19 @@ export default function register(k, engine) {
       if (engine._pendingHuntOnTravel) return; // already waiting for this day to load
       engine.track('hunt_started');
       engine.startHunt();
-      if (engine._pendingHuntOnTravel) showFloatingText("You'll hunt at the next chance.");
     };
-    addActionPill(k, {
+    const huntPill = addActionPill(k, {
       x: 8, y: 404, w: 92, h: 26,
       label: "(H) Hunt",
       onClick: goHunt,
       z: 60,
     });
     k.onKeyPress("h", goHunt);
+    // Pressed while the day is loading, the hunt opens once the day is in.
+    const huntWaits = () => { huntPill.labelText.text = "Hunt next"; };
+    if (engine._pendingHuntOnTravel) huntWaits();
+    engineOn("huntWaiting", huntWaits);
+    engineOn("huntRefused", ({ message }) => showFloatingText(message));
 
     const soundLabelFor = () => (window.audio?.isMuted?.() ? "(M) Muted" : "(M) Sound");
     const soundPill = addActionPill(k, {
@@ -824,6 +842,7 @@ export default function register(k, engine) {
         let campBusy = false;
         const attemptCamp = async () => {
           if (campBtn.campDisabled || campBusy) return;
+          if (engine.busy) { showCampMsg("The next day is still loading. Try again in a moment."); return; }
           campBusy = true;
           try {
             const summary = await engine.makeCamp();
@@ -874,10 +893,8 @@ export default function register(k, engine) {
     // If a landmark requested a hunt, route straight to HUNTING instead of
     // auto-advancing (IMPROVEMENT_ROADMAP §1.3). startHunt() pauses advance +
     // transitions, so we never kick off a travel advance this frame.
-    if (engine.consumePendingHunt?.()) {
-      engine.startHunt();
-      return;
-    }
+    // A hunt that cannot open (no rounds left) says so, and the wagon goes on.
+    if (engine.consumePendingHunt?.() && engine.startHunt()) return;
 
     // No signed state means a forced render (QA/smoke) — auto-advancing would
     // hit the API with a null state and paint an error. Render statically.

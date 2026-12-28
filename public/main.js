@@ -3,6 +3,7 @@ import { renderPlan, noteFallback } from "./render-mode.mjs";
 import { createHorrorFx } from "./lib/horror-fx.mjs";
 import { createTrailAudio } from "./lib/audio.mjs";
 import { preloadGameAssets } from "./lib/assets.mjs";
+import { createWaitLine } from "./lib/wait-line.mjs";
 
 window.__ERRORS = [];
 window.addEventListener("error", (e) => window.__ERRORS.push({ msg: e.message, src: e.filename, line: e.lineno }));
@@ -112,33 +113,8 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
-// Wait overlay for each live model call. The worker is Cloudflare Workers AI
-// (wrangler.toml LLM_PROVIDER), so this line must not name Claude. The tone
-// scene has its own loading state; hide this one while on TONE.
-const aiLoadingEl = document.createElement("div");
-aiLoadingEl.id = "ai-loading";
-aiLoadingEl.setAttribute("role", "status");
-aiLoadingEl.setAttribute("aria-live", "polite");
-aiLoadingEl.style.cssText = [
-  "position:fixed", "inset:0", "z-index:250", "display:none",
-  "flex-direction:column", "align-items:center", "justify-content:center",
-  "gap:10px", "padding:32px", "text-align:center",
-  "background:rgba(10,8,6,0.86)", "color:#f5e6c8",
-  "font-family:Georgia,'Times New Roman',serif",
-].join(";");
-aiLoadingEl.innerHTML = `
-  <p style="color:#d4a030;font-size:1.15rem;margin:0;">The trail unfolds…</p>
-  <p style="font-size:0.9rem;opacity:0.75;margin:0;">Written live as you play.</p>
-`;
-document.body.appendChild(aiLoadingEl);
-
-engine.on("loading", (isLoading) => {
-  if (engine.state === "TONE") { aiLoadingEl.style.display = "none"; return; }
-  aiLoadingEl.style.display = isLoading ? "flex" : "none";
-});
-// Never let the overlay outlive a scene change (e.g. an error mid-call).
-engine.on("stateChange", () => { aiLoadingEl.style.display = "none"; });
-engine.on("error", () => { aiLoadingEl.style.display = "none"; });
+// The small line that shows while the server works (lib/wait-line.mjs).
+createWaitLine(engine);
 
 // Register stateChange bridge BEFORE engine.init() — critical:
 // init() fires transition('TITLE') synchronously, so bridge must exist first

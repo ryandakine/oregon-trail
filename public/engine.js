@@ -270,6 +270,12 @@ const TRAVEL_DWELL_READ_MS = 3800;   // routine beat with floating text on scree
 // player never trips it, short enough that the run can't strand in EVENT/RIVER.
 const RESULT_BEAT_MAX_MS = 60000;
 
+// The browser gives up on a call after this long. The server answers a slow
+// model within about ten seconds, so this only ends a connection that died.
+const API_TIMEOUT_MS = 30000;
+const DAY_RETRY_MS = 1500; // before a day that failed to load is asked for again
+const BUSY_RECHECK_MS = 400; // a day due while another call is out waits this long
+
 const DELTA_KEYS = ['food', 'ammo', 'money', 'oxen', 'clothing', 'spare_parts', 'medicine'];
 const DELTA_LABELS = {
   food: 'Food', ammo: 'Ammo', money: 'Money', oxen: 'Oxen',
@@ -298,6 +304,11 @@ class GameEngine {
     this.pendingPace = null;
     this.pendingRations = null;
     this._advancePaused = false;
+    // The one call that may change the signed state right now, by name, or null.
+    this._busy = null;
+    // Counts games: an answer that belongs to an earlier one is dropped.
+    this._run = 0;
+    this.hunt = null; // the open hunt: { field, signed } (lib/hunt-field.mjs)
     this._advanceTimer = null;
     this._resultBeat = null;
     this.activeChallenge = null;
@@ -597,22 +608,54 @@ class GameEngine {
       headers['X-LLM-Provider'] = llmChoice;
     }
 
-    const res = await fetch(this.apiBase + endpoint, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ error: 'unknown' }));
-      throw new Error(err.error || `api_error_${res.status}`);
+    const giveUp = new AbortController();
+    const timer = setTimeout(() => giveUp.abort(), API_TIMEOUT_MS);
+    let data;
+    try {
+      const res = await fetch(this.apiBase + endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal: giveUp.signal,
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ error: 'unknown' }));
+        throw Object.assign(new Error(err.error || `api_error_${res.status}`), { status: res.status });
+      }
+      data = await res.json();
+    } catch (e) {
+      if (giveUp.signal.aborted) throw new Error('timeout');
+      throw e;
+    } finally {
+      clearTimeout(timer);
     }
-    const data = await res.json();
     if (data && data.llm_provider) {
       this.lastLlmProvider = data.llm_provider;
       console.log(`[OregonTrail AI] Event powered by: ${data.llm_provider}`);
     }
     return data;
   }
+
+  // ── One call at a time ──────────────────────
+  // Every call that changes the game sends the signed state it starts from and
+  // gets a new one back. Two at once would each start from the same state, and
+  // the later answer would wipe out the earlier one: a night's camp landing on
+  // top of a day that brought an event leaves the event's own state lost and the
+  // run stuck. So each of them takes this lock first and does nothing without it.
+  get busy() { return this._busy; }
+
+  // Returns a token to give back, or null when another call is out.
+  _take(name) {
+    if (this._busy) return null;
+    this._busy = name;
+    return { name, run: this._run };
+  }
+
+  // False when the game was restarted while the call was out: its answer belongs
+  // to a run that is gone, and the lock is already somebody else's.
+  _mine(token) { return token.run === this._run; }
+
+  _release(token) { if (this._mine(token)) this._busy = null; }
 
   // ── Game State Accessors ─────────────────────
 
@@ -688,6 +731,8 @@ class GameEngine {
   }
 
   async selectTone(tier) {
+    const lock = this._take('start');
+    if (!lock) return;
     this.emit('loading', true);
     try {
       const body = {
@@ -699,6 +744,7 @@ class GameEngine {
       if (this.activeChallenge) body.challenge_id = this.activeChallenge;
 
       const res = await this.api('/api/start', body);
+      if (!this._mine(lock)) return;
       this.signedState = res.signed_state;
       this.rumor = res.rumor || null;
       this.fullJournal = [];
@@ -709,25 +755,35 @@ class GameEngine {
       this.track('run_started', { tone: tier, profession: this.profession, daily: this.dailyMode });
       this.emit('loading', false);
       await this._fetchPrices();
+      if (!this._mine(lock)) return;
+      this._release(lock);
       this.transition('STORE', { rumor: this.rumor });
     } catch (e) {
+      if (!this._mine(lock)) return;
+      this._release(lock);
       this.emit('loading', false);
       this.emit('error', { message: e.message, recoverable: true });
     }
   }
 
   async purchaseSupplies(purchases) {
+    const lock = this._take('store');
+    if (!lock) return;
     this.emit('loading', true);
     try {
       const res = await this.api('/api/store', {
         signed_state: this.signedState,
         purchases,
       });
+      if (!this._mine(lock)) return;
+      this._release(lock);
       this.signedState = res.signed_state;
       this._saveRun();
       this.emit('loading', false);
       this.transition('TRAVEL');
     } catch (e) {
+      if (!this._mine(lock)) return;
+      this._release(lock);
       this.emit('loading', false);
       this.emit('error', { message: e.message, recoverable: true });
     }
@@ -735,6 +791,9 @@ class GameEngine {
 
   async advance() {
     if (this._advancePaused || this._advancing) return;
+    // Another call is out (a rest at the fort still answering): its new state has
+    // to land before a day can start from it.
+    if (this._busy) { this.queueAdvance(BUSY_RECHECK_MS); return; }
     // Invariant 3.4: the server rejects /api/advance while an event is
     // unresolved. With a dwell timer in the loop there is now a window where a
     // queued advance could outlive an unresolved event — never fire it. If the
@@ -749,17 +808,22 @@ class GameEngine {
       return;
     }
     this.cancelQueuedAdvance();
+    const lock = this._take('advance');
     this._advancing = true;
     this.emit('loading', true);
     try {
+      const { pendingPace: pace, pendingRations: rations } = this;
       const body = { signed_state: this.signedState };
-      if (this.pendingPace) body.pace = this.pendingPace;
-      if (this.pendingRations) body.rations = this.pendingRations;
+      if (pace) body.pace = pace;
+      if (rations) body.rations = rations;
 
-      const res = await this.api('/api/advance', body);
+      const res = await this._loadDay(body, lock);
+      if (!this._mine(lock)) return;
+      this._release(lock);
       this.signedState = res.signed_state;
-      this.pendingPace = null;
-      this.pendingRations = null;
+      // A change made while the day was loading was not in it: keep it for the next.
+      if (this.pendingPace === pace) this.pendingPace = null;
+      if (this.pendingRations === rations) this.pendingRations = null;
 
       // Phase 2 share stub: terminal advances (arrival/wipe) carry a
       // server-issued share object {url, score, challenge_id} for the /r/<id>
@@ -836,15 +900,35 @@ class GameEngine {
           break;
       }
     } catch (e) {
+      if (!this._mine(lock)) return;
+      this._release(lock);
       this.emit('loading', false);
       this.emit('error', { message: e.message, recoverable: true });
+      // Nothing else sets the wagon going again: the travel scene offers the day
+      // once more.
+      this.emit('dayFailed', { message: e.message });
     } finally {
-      this._advancing = false;
+      if (this._mine(lock)) this._advancing = false;
       // A hunt asked for while this day was loading. If the day brought no stop
       // the wagon is still on the trail, so hunt now; otherwise the travel scene
       // opens it on the way back. A pause outranks it: the travel scene opens the
       // hunt on resume.
       if (this.state === 'TRAVEL' && !this._advancePaused && this.consumePendingHunt()) this.startHunt();
+    }
+  }
+
+  // Ask for the next day, and once more if the line failed. Only the request is
+  // repeated: the phone still holds the old state, so no day is charged twice.
+  // A refusal (4xx) would only be refused again, and a waiting hunt comes first.
+  async _loadDay(body, lock) {
+    try {
+      return await this.api('/api/advance', body);
+    } catch (e) {
+      const refused = e.status >= 400 && e.status < 500;
+      if (refused || this._pendingHuntOnTravel || !this._mine(lock)) throw e;
+      await new Promise((done) => setTimeout(done, DAY_RETRY_MS));
+      if (this._pendingHuntOnTravel || !this._mine(lock)) throw e;
+      return this.api('/api/advance', body);
     }
   }
 
@@ -952,6 +1036,8 @@ class GameEngine {
     // Nothing pending means the caller is asking to leave the result beat,
     // mirroring resolveRiver's no-crossing branch.
     if (!this.currentEvent) { this.continueFromResult(); return; }
+    const lock = this._take('choice');
+    if (!lock) return;
     const event = this.currentEvent;
     const before = this._statsSnapshot();
     this.emit('loading', true);
@@ -961,6 +1047,8 @@ class GameEngine {
         event,
         choice_index: choiceIndex,
       });
+      if (!this._mine(lock)) return;
+      this._release(lock);
       this.signedState = res.signed_state;
       this.currentEvent = null;
       this._saveRun();
@@ -977,6 +1065,8 @@ class GameEngine {
       });
       this._holdResultBeat(() => this.transition('TRAVEL'));
     } catch (e) {
+      if (!this._mine(lock)) return;
+      this._release(lock);
       this.emit('loading', false);
       this.emit('error', { message: e.message, recoverable: true });
     }
@@ -994,6 +1084,8 @@ class GameEngine {
     if (this._resolvingBitterPath) return;
     if (choiceIndex < 0 || choiceIndex > 2) return;
     if (!this.currentBitterPath) return;
+    const lock = this._take('bitter_path');
+    if (!lock) return;
     this._resolvingBitterPath = true;
     this.emit('loading', true);
     try {
@@ -1002,6 +1094,8 @@ class GameEngine {
         event: this.currentBitterPath,
         choice_index: choiceIndex,
       });
+      if (!this._mine(lock)) return;
+      this._release(lock);
       this.signedState = res.signed_state;
       const outcome = res.outcome;
       this.currentBitterPath = null;
@@ -1011,6 +1105,8 @@ class GameEngine {
       this.emit('bitterPathResolved', { outcome, choiceIndex });
       setTimeout(() => this.transition('TRAVEL'), 1500);
     } catch (e) {
+      if (!this._mine(lock)) return;
+      this._release(lock);
       this.emit('loading', false);
       if (this._isUnrecoverableBitterPathError(e.message)) {
         this.currentBitterPath = null;
@@ -1029,6 +1125,8 @@ class GameEngine {
   async skipBitterPath() {
     if (this._resolvingBitterPath) return;
     if (!this.currentBitterPath) return;
+    const lock = this._take('bitter_path');
+    if (!lock) return;
     this._resolvingBitterPath = true;
     this.emit('loading', true);
     try {
@@ -1036,6 +1134,8 @@ class GameEngine {
         signed_state: this.signedState,
         event: this.currentBitterPath,
       });
+      if (!this._mine(lock)) return;
+      this._release(lock);
       this.signedState = res.signed_state;
       this.currentBitterPath = null;
       this.currentBitterPathMeta = null;
@@ -1044,6 +1144,8 @@ class GameEngine {
       this.emit('bitterPathResolved', { outcome: 'refused', choiceIndex: -1 });
       setTimeout(() => this.transition('TRAVEL'), 1500);
     } catch (e) {
+      if (!this._mine(lock)) return;
+      this._release(lock);
       this.emit('loading', false);
       if (this._isUnrecoverableBitterPathError(e.message)) {
         this.currentBitterPath = null;
@@ -1102,6 +1204,8 @@ class GameEngine {
       this.transition('TRAVEL');
       return;
     }
+    const lock = this._take('river');
+    if (!lock) return;
     const before = this._statsSnapshot();
     this.emit('loading', true);
     try {
@@ -1110,6 +1214,8 @@ class GameEngine {
         crossing_id: this.currentRiver.id,
         choice,
       });
+      if (!this._mine(lock)) return;
+      this._release(lock);
       this.signedState = res.signed_state;
       this.currentRiver = null;
       this._saveRun();
@@ -1124,18 +1230,22 @@ class GameEngine {
       });
       this._holdResultBeat(() => this.transition('TRAVEL'));
     } catch (e) {
+      if (!this._mine(lock)) return;
+      this._release(lock);
       this.emit('loading', false);
       this.emit('error', { message: e.message, recoverable: true });
     }
   }
 
   async resolveLandmark(action, tradeItems) {
+    if (this._busy) return; // a rest or a trade is still being settled
     if (action === 'continue') {
       this.currentLandmark = null;
       this.transition('TRAVEL');
       return;
     }
 
+    const lock = this._take('landmark');
     this.emit('loading', true);
     try {
       const body = {
@@ -1148,30 +1258,40 @@ class GameEngine {
       }
 
       const res = await this.api('/api/landmark', body);
+      if (!this._mine(lock)) return;
+      this._release(lock);
       this.signedState = res.signed_state;
       this._saveRun();
       this.emit('loading', false);
       // Re-render landmark with updated state and message
       this.emit('landmarkActionResult', { action, message: res.message });
     } catch (e) {
+      if (!this._mine(lock)) return;
+      this._release(lock);
       this.emit('loading', false);
       this.emit('error', { message: e.message, recoverable: true });
     }
   }
 
   async generateNewspaper() {
+    const lock = this._take('newspaper');
+    if (!lock) return;
     this.emit('loading', true);
     try {
       const res = await this.api('/api/newspaper', {
         signed_state: this.signedState,
         full_journal: this.fullJournal,
       });
+      if (!this._mine(lock)) return;
+      this._release(lock);
       // Phase 2 share stub — pinned capture point #2: /api/newspaper re-issues
       // the share object so resumed terminal states still get a /r link.
       if (res.share) this.shareInfo = res.share;
       this.emit('loading', false);
       this.transition('NEWSPAPER', res);
     } catch (e) {
+      if (!this._mine(lock)) return;
+      this._release(lock);
       this.emit('loading', false);
       // Generate a local fallback newspaper
       this.transition('NEWSPAPER', this._fallbackNewspaper());
@@ -1204,16 +1324,34 @@ class GameEngine {
 
   // ── Hunting ─────────────────────────────────
 
+  // Why there can be no hunt now, in the player's words, or null. The server
+  // refuses these too; saying so first saves a hunt that could never count.
+  huntRefusal() {
+    if (this.gameState?.settings?.challenge_id === 'pacifist') return 'No hunting on this run.';
+    if (!(this.supplies?.ammo > 0)) return 'No ammunition left to hunt with.';
+    if (!(this.milesTraveled > 0)) return 'Travel a day first. There is no game this close to town.';
+    return null;
+  }
+
+  // True when the hunt opened. The caller keeps the wagon going when it did not.
   startHunt() {
-    if (this.state !== 'TRAVEL') return;
-    // The day being loaded decides the next screen and would replace the hunt.
+    if (this.state !== 'TRAVEL') return false;
+    const refusal = this.huntRefusal();
+    if (refusal) {
+      this.emit('huntRefused', { message: refusal });
+      return false;
+    }
+    // The day being loaded decides the next screen and would replace the hunt,
+    // and any other answer still out changes the state the herd hangs on.
     // Keep the request until the wagon is next on the trail.
-    if (this._advancing) {
+    if (this._advancing || this._busy) {
       this._pendingHuntOnTravel = true;
-      return;
+      this.emit('huntWaiting');
+      return false;
     }
     this.pauseAdvance();
     this.transition('HUNTING');
+    return true;
   }
 
   // Landmark → Hunt: /api/hunt is gated to the TRAVEL phase server-side and
@@ -1221,6 +1359,7 @@ class GameEngine {
   // Return to TRAVEL and let the travel scene honor this flag on mount (before
   // its auto-advance), then hunt. Pure scene-routing, not simulation logic.
   requestHuntFromLandmark() {
+    if (this._busy) return; // a rest or a trade is still being settled
     this._pendingHuntOnTravel = true;
     this.currentLandmark = null;
     this.transition('TRAVEL');
@@ -1232,20 +1371,24 @@ class GameEngine {
     return true;
   }
 
-  async submitHunt(ammoSpent) {
-    this.emit('loading', true);
+  // Send in the shots of a finished hunt: [{ t, animal }]. The server works out
+  // the herd again from the same signed state and counts the meat itself. The
+  // same shots always earn the same, so sending them again after a lost line is
+  // safe. `ammo_spent` is what a server from before the shooting hunt reads.
+  async submitHunt(shots, signed = this.signedState) {
+    const lock = this._take('hunt');
+    if (!lock) return;
     try {
-      const res = await this.api('/api/hunt', {
-        signed_state: this.signedState,
-        ammo_spent: ammoSpent,
-      });
+      const res = await this.api('/api/hunt', { signed_state: signed, ammo_spent: shots.length, shots });
+      if (!this._mine(lock)) return;
+      this._release(lock);
       this.signedState = res.signed_state;
       this._saveRun();
-      this.emit('loading', false);
       this.emit('huntResults', res.results);
     } catch (e) {
-      this.emit('loading', false);
-      this.emit('error', { message: e.message, recoverable: true });
+      if (!this._mine(lock)) return;
+      this._release(lock);
+      this.emit('huntFailed', { message: e.message });
     }
   }
 
@@ -1256,17 +1399,23 @@ class GameEngine {
   // Errors (resolve_pending_event, wrong_phase, HMAC failures) RE-THROW to
   // the caller — the scene owns the toast; never swallow silently.
   async makeCamp() {
+    const lock = this._take('camp');
+    if (!lock) throw new Error('still_loading');
     this.emit('loading', true);
     try {
       const res = await this.api('/api/camp', {
         signed_state: this.signedState,
       });
+      if (!this._mine(lock)) return null;
+      this._release(lock);
       this.signedState = res.signed_state;
       this._saveRun();
       this.emit('loading', false);
       this.track('camp_made');
       return res.summary;
     } catch (e) {
+      if (!this._mine(lock)) return null;
+      this._release(lock);
       this.emit('loading', false);
       throw e;
     }
@@ -1324,6 +1473,10 @@ class GameEngine {
     this.pendingPace = null;
     this.pendingRations = null;
     this._advancePaused = false;
+    this._run++;      // whatever is still loading belongs to the old game
+    this._busy = null;
+    this._advancing = false;
+    this.hunt = null;
     this._pendingHuntOnTravel = false;
     this.cancelQueuedAdvance();
     this.clearResultBeat();
@@ -1342,3 +1495,4 @@ window.GameEngine = GameEngine;
 window.computeRunMedals = computeRunMedals;
 window.engine = new GameEngine();
 window.CHALLENGE_INFO = CHALLENGE_INFO;
+window.TRAIL_FLAVOR = TRAIL_FLAVOR;
