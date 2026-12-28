@@ -282,7 +282,8 @@ function standIn(kind) {
     const fur = 0xa8845c;
     add('body', null, 0, 0); add('head', 'body', 0.27, 0.40);
     bar('body', [-0.18, 0.25, 0], [0.12, 0.26, 0], 0.14, 0.14, fur, 9);
-    bar('body', [-0.40, 0.28, 0], [-0.36, 0.28, 0], 0.06, 0.06, 0xf4efe4);
+    bar('body', [-0.34, 0.29, 0], [-0.32, 0.29, 0], 0.07, 0.07, 0xf4efe4);
+    bar('body', [0.12, 0.27, 0], [0.32, 0.43, 0], 0.10, 0.06, fur);
     bar('head', [0.33, 0.44, 0], [0.42, 0.42, 0], 0.075, 0.075, fur);
     for (const s of [-1, 1]) bar('head', [0.31, 0.50, s * 0.04], [0.23, 0.86, s * 0.09], 0.045, 0.02, 0x7e5e42, 5);
     for (const l of LEGS) {
@@ -290,6 +291,7 @@ function standIn(kind) {
       add(`leg_${l}`, 'body', x, 0.22, z);
       bar(`leg_${l}`, [x, 0.24, z], [x + 0.04, 0, z], 0.05, 0.035, fur, 6);
     }
+    nodes.body.scale.setScalar(0.86); // as in rabbit.py
     return root;
   }
   const deer = kind === 'deer';
