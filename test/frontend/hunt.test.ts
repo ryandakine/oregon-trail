@@ -91,7 +91,11 @@ for (const mode of ["2D backup", "3D"] as const) {
       await serveHunts(page, sent, fail);
       await page.goto(`${h.url}/${mode === "3D" ? "?gfx=low" : "?test=1"}`, { waitUntil: "domcontentloaded" });
       await page.waitForFunction(() => (window.k as Any)?.getSceneName?.() === "title", null, { timeout: 30000 });
-      if (mode === "3D") await page.waitForFunction(() => Object.values((window as Any).__three?.gameModels ?? { a: 0 }).every((m) => m === "glb"), null, { timeout: 60000 });
+      if (mode === "3D") {
+        // Software drawing is under the frame-rate ladder's floor: it must not judge this, or the later cases run in 2D.
+        await page.evaluate(() => Object.defineProperty(document, "hidden", { get: () => true }));
+        await page.waitForFunction(() => Object.values((window as Any).__three?.gameModels ?? { a: 0 }).every((m) => m === "glb"), null, { timeout: 60000 });
+      }
     }, 120000);
     afterAll(async () => { await browser?.close(); await h?.stop(); });
 
@@ -193,10 +197,21 @@ for (const mode of ["2D backup", "3D"] as const) {
       expect(errors).toEqual([]);
     }, 40000);
 
-    if (mode === "2D backup") return;
+    if (mode === "2D backup") {
+      it("a tap beside the drawn meadow costs nothing", async () => {
+        await openHunt(page);
+        await page.touchscreen.tap(20, PHONE.height / 2);
+        await page.waitForTimeout(250);
+        expect((await field(page)).shots).toHaveLength(0);
+        await page.touchscreen.tap(PHONE.width / 2, PHONE.height / 2);
+        await page.waitForFunction(() => (window.engine as Any).hunt.field.shots.length === 1, null, { timeout: 5000 });
+      }, 30000);
+      return;
+    }
 
     it("an animal in the bar beside the game's frame can be shot too", async () => {
       await openHunt(page);
+      expect(await page.evaluate(() => (window as Any).__three.active)).toBe(true); // 2D has no bars to shoot in
       // The bars are where animals come in and run off, and drawn in software one
       // is gone between look and tap: hold the meadow still for the shot.
       const a = await page.evaluate(() => {
