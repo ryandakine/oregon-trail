@@ -167,7 +167,7 @@ describe("3D mode is playable", () => {
   const CLICKS: Array<[scene: string, state: string, data: unknown, what: string, method: string, x: number, y: number, args: unknown[]]> = [
     ["travel", "TRAVEL", null, "Hunt", "startHunt", 54, 417, []],
     ["landmark", "LANDMARK", landmarkFx.fort, "Continue", "resolveLandmark", 567, 407, ["continue"]],
-    ["hunting", "HUNTING", null, "Quick (5)", "submitHunt", 104, 167, [5]],
+    ["hunting", "HUNTING", null, "Leave", "transition", 584, 449, ["TRAVEL"]],
     ["death", "DEATH", WORLD[4][2], "tap to continue", "transition", 320, 450, ["TRAVEL"]],
     ["arrival", "ARRIVAL", null, "Read Newspaper", "generateNewspaper", 210, 445, []],
   ];
@@ -201,16 +201,13 @@ describe("3D mode is playable", () => {
       type V = { x: number; y: number; z: number };
       const t = (window as unknown as { __three: {
         setMiles(m: number): void; preset(n: string, o?: unknown): void; freezeAt(d: number): void; unfreeze(): void;
-        camera: { position: V }; scene: { children: Array<{ position: V; isGroup?: boolean }> };
+        camera: { position: V }; scene: { getObjectByName(n: string): { children: Array<{ position: V; visible: boolean }> } };
         terrain: { heightAt(x: number, z: number): number }; caravanY: number; river: { waterY: number } | null;
       } }).__three;
-      // The second spot needs the camera's check of each single animal; the
-      // first is cleared by the general camera raise alone.
       const hunts = [[0, 17.5], [800, 175]].map(([miles, d]) => {
         t.setMiles(miles); t.preset("travel"); t.freezeAt(d);
-        const before = new Set(t.scene.children);
         t.preset("hunting"); t.freezeAt(d);
-        const animals = t.scene.children.filter((o) => !before.has(o) && o.isGroup);
+        const animals = t.scene.getObjectByName("game").children.filter((o) => o.visible);
         const c = t.camera.position;
         const hidden = animals.filter((a) => {
           for (let f = 0; f < 0.9; f += 0.02) {
@@ -229,7 +226,7 @@ describe("3D mode is playable", () => {
       t.preset("travel"); t.unfreeze();
       return { hunts, wide, narrow };
     });
-    expect(s.hunts).toEqual([{ animals: 4, hidden: 0 }, { animals: 4, hidden: 0 }]);
+    expect(s.hunts).toEqual([{ animals: 3, hidden: 0 }, { animals: 3, hidden: 0 }]);
     expect(s.wide.water).toBeLessThan(s.wide.wagon);
     expect(s.narrow).not.toBe(s.wide.water); // the second river really replaced the first
   });

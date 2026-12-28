@@ -41,7 +41,7 @@ const MANNER = {
     neck: { graze: -0.55, run: -0.12, hurt: -0.35 }, head: { graze: -0.12, run: 0.10 }, dip: -0.05,
     tail: -1.7, flank: 0.38, shade: [3.1, 1.6, 0.40],
   },
-  rabbit: { hop: [0.13, 0.26], sit: 0.62, flank: 0.14, shade: [0.95, 0.5, 0.34] },
+  rabbit: { hop: [0.11, 0.23], sit: 0.62, flank: 0.12, shade: [0.82, 0.44, 0.34] },
 };
 // When each foot comes down, in strides: a four-beat walk, then a bound.
 const BEAT = { hl: [0, 0], hr: [0.5, 0.93], fl: [0.25, 0.46], fr: [0.75, 0.55] };

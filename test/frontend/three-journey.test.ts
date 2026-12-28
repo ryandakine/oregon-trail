@@ -38,7 +38,7 @@ describe("3D journey", () => {
           if (l.trigger === "death") signed.state.party.members[0].alive = false;
           body = { signed_state: signed, summaries: [], days_advanced: 3, trigger: l.trigger, trigger_data: l.data };
         } else if (path === "/api/river") body.narrative = "The wagon made it across.";
-        else if (path === "/api/hunt") { signed.state.supplies.food += 60; body.results = { food_gained: 60, shots: 5, narrative: "A deer." }; }
+        else if (path === "/api/hunt") { signed.state.supplies.food += 60; body.results = { food_gained: 60, shots: 5, hits: { deer: 4, rabbit: 0, buffalo: 0, miss: 1 } }; }
         else if (path === "/api/epitaph") body = { epitaph: "Rest easy." };
         else if (path === "/api/newspaper") body = { headline: "PARTY ARRIVES", byline: "Test", article: "They made it.", survivors: [], deaths: [] };
         else body = { prices: null };
@@ -95,9 +95,17 @@ describe("3D journey", () => {
       await click(54, 417); // Hunt
       await on("HUNTING");
       await page.evaluate(() => { delete (window.engine as unknown as { queueAdvance?: unknown }).queueAdvance; }); // back to the real one
-      await click(104, 167); // Quick (5)
-      await page.waitForFunction(() => (window.k as unknown as { get(t: string): Array<{ text?: string }> }).get("*").some((o) => o.text === "A deer."), null, { timeout: 10000 });
-      await click(320, 400); // tap to continue
+      // Shoot at the animal nearest the middle, then call it a day.
+      const deer = await page.evaluate(() => {
+        type F = { animals: Array<{ state: string }>; boxOf(a: unknown): { x: number; y: number } };
+        const { field } = (window.engine as unknown as { hunt: { field: F } }).hunt;
+        return field.animals.filter((a) => a.state === "in").map((a) => field.boxOf(a)).sort((a, b) => Math.abs(a.x - 320) - Math.abs(b.x - 320))[0];
+      });
+      await click(deer.x, deer.y);
+      await clickLabel("Done");
+      await page.waitForFunction(() => (window.k as unknown as { get(t: string): Array<{ text?: string }> }).get("*").some((o) => o.text === "You brought back 60 lb of meat"), null, { timeout: 20000 });
+      await page.waitForTimeout(1200); // the results ignore a tap meant for an animal
+      await clickLabel("Continue");
 
       await on("LANDMARK");
       await click(567, 407); // Continue

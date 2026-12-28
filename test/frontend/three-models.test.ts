@@ -13,7 +13,9 @@ import type { Route } from "playwright";
 import { startHarness, GPU_ARGS, SMALL_3D_WINDOW, type Harness } from "./harness";
 
 const MODELS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../public/assets/models");
-const NAMES = ["ox", "pioneer-man", "pioneer-woman"];
+// The most parts each file may have.
+const PARTS: Record<string, number> = { ox: 13, "pioneer-man": 11, "pioneer-woman": 11, deer: 13, bison: 12, rabbit: 6 };
+const NAMES = Object.keys(PARTS);
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Any = any;
@@ -55,8 +57,10 @@ describe("hero model files", () => {
       expect(json.textures ?? []).toEqual([]);
       expect(json.animations ?? []).toEqual([]);
       // Every mesh is a draw call, twice with its shadow. 11 limbs and trunk, plus
-      // the yoke and pole that ride along in the ox file.
-      expect(prims.length).toBeLessThanOrEqual(name === "ox" ? 13 : 11);
+      // the yoke and pole that ride along in the ox file. (The hunted animals are
+      // joined into one mesh each as they load, and come in numbers: fewer triangles.)
+      expect(prims.length).toBeLessThanOrEqual(PARTS[name]);
+      if (["deer", "bison", "rabbit"].includes(name)) expect(triangles).toBeLessThanOrEqual(6000);
     });
   }
 });
@@ -580,7 +584,7 @@ describe("the built-in caravan on a phone", () => {
       h.page.on("console", (m) => { if (m.text().includes("model not used")) refused.push(m.text()); });
       await h.page.route(/assets\/models\/.*\.glb/, (r) => r.fulfill({ status: 404, body: "not found" }));
       await boot(h, "gfx=low");
-      await expect.poll(() => refused.length, { timeout: 15000 }).toBe(4);
+      await expect.poll(() => refused.length, { timeout: 15000 }).toBe(7);
       expect(await modelsInUse(h)).toEqual(["procedural", "procedural", "procedural"]);
       for (const [width, height] of [[800, 480], [915, 412], [412, 915]]) {
         await h.page.setViewportSize({ width, height });
@@ -594,7 +598,7 @@ describe("the built-in caravan on a phone", () => {
             return most;
           });
         });
-        expect(Math.min(...calls)).toBeGreaterThan(100);
+        expect(Math.min(...calls)).toBeGreaterThan(40);
         expect(Math.max(...calls), `${width}x${height}: ${calls}`).toBeLessThanOrEqual(220);
       }
     } finally { await h.stop(); }

@@ -242,7 +242,7 @@ describe("3D landmark, death and arrival screens", () => {
     async (_name, size) => {
       await enter("HUNTING", {}, 100);
       await resizeTo(size);
-      const controls = [[150, 14, 340, 112], [37, 150, 566, 34], [30, 226, 580, 68]] // title, buttons, result
+      const controls = [[8, 8, 624, 44], [60, 10, 520, 190], [530, 420, 102, 52]] // rounds and light, results, way out
         .map(([x, y, w, hgt]) => onScreen(x, y, w, hgt, size));
       const bad: string[] = [];
       for (const miles of [100, 950, 1550]) for (const d of HALTS) {

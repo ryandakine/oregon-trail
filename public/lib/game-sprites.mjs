@@ -22,7 +22,7 @@ export const CELL = {
   deer: { w: 2.8, h: 2.6, under: 0.22, ppm: 100 },
   doe: { w: 2.8, h: 2.6, under: 0.22, ppm: 100 },
   buffalo: { w: 3.9, h: 2.6, under: 0.34, ppm: 72 },
-  rabbit: { w: 1.6, h: 1.5, under: 0.16, ppm: 150 },
+  rabbit: { w: 1.4, h: 1.32, under: 0.16, ppm: 170 },
 };
 
 const sheetOf = (a) => (a.kind === 'deer' && a.doe ? 'doe' : a.kind);

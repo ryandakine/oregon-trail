@@ -200,8 +200,8 @@ describe("3D by default, 2D as the backup", () => {
       // The budget is for the authored models; the built-in stand-ins that cover
       // until they arrive draw more pieces (about 230 with the stand-in oxen).
       await s.page.waitForFunction(() => {
-        const t = (window as unknown as W).__three as unknown as { wagonModel: string; teamModel: string; walkerModels: string[] };
-        return t.wagonModel === "glb" && t.teamModel === "glb" && t.walkerModels.every((m) => m === "glb");
+        const t = (window as unknown as W).__three as unknown as { wagonModel: string; teamModel: string; walkerModels: string[]; gameModels: Record<string, string> };
+        return [t.wagonModel, t.teamModel, ...t.walkerModels, ...Object.values(t.gameModels)].every((m) => m === "glb");
       }, null, { timeout: 60000 });
       await travel(s.page);
       const r = await s.page.evaluate(() => {
@@ -215,7 +215,7 @@ describe("3D by default, 2D as the backup", () => {
         return { tier: t.tier, high, low: t.freezeAt(100).calls };
       });
       expect(r.tier).toBe("low");
-      // The hunting budget on the low tier; with the shadow pass left on it is about 290.
+      // The hunting budget on the low tier.
       expect(r.low).toBeLessThanOrEqual(220);
       expect(r.low).toBeLessThan(r.high);
       expect(s.errors).toEqual([]);

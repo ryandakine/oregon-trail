@@ -26,7 +26,7 @@ const BOX = TAN * (FRAME.w / FRAME.h); // half the 4:3 frame's width at one metr
 // keeps to, its walk and trot in metres a second, and the ground one stride
 // covers walking and running.
 export const KINDS = {
-  rabbit:  { long: 0.95, tall: 0.85, near: 6.4, far: 8.2,  walk: 0.8, trot: 1.9, stride: [0.62, 1.0] },
+  rabbit:  { long: 0.82, tall: 0.73, near: 6.8, far: 8.8,  walk: 0.8, trot: 1.9, stride: [0.56, 0.9] },
   deer:    { long: 1.75, tall: 1.65, near: 8.6, far: 12.8, walk: 0.9, trot: 2.4, stride: [1.05, 2.1] },
   buffalo: { long: 3.0,  tall: 1.95, near: 14,  far: 18.5, walk: 0.8, trot: 2.2, stride: [1.35, 2.5] },
 };

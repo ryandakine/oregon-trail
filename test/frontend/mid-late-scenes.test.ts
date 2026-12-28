@@ -88,7 +88,7 @@ describe("mid-to-late scenes", () => {
   });
 
   // ── Hunting (includes T-hunt-1 regression pin) ───
-  it("T-hunt-1: 20 ammo, all options enabled (regression a129b31 — pinned)", async () => {
+  it("T-hunt-1: a full hunt renders (regression a129b31 — pinned)", async () => {
     await h.seedEngine({ profession: "farmer", supplies: { ammo: 20, money: 10000 } });
     await h.goScene("hunting");
     const s = await h.readStats();
@@ -97,7 +97,7 @@ describe("mid-to-late scenes", () => {
     expect(s.total).toBeGreaterThanOrEqual(15);
   });
 
-  it("T-hunt-2: 0 ammo renders with buttons grayed", async () => {
+  it("T-hunt-2: 0 ammo renders", async () => {
     await h.seedEngine({ profession: "farmer", supplies: { ammo: 0 } });
     await h.goScene("hunting");
     const s = await h.readStats();
@@ -105,7 +105,7 @@ describe("mid-to-late scenes", () => {
     expect(s.kaplayErrors).toEqual([]);
   });
 
-  it("T-hunt-3: exactly 5 ammo renders the boundary case", async () => {
+  it("T-hunt-3: fewer rounds than a full hunt renders", async () => {
     await h.seedEngine({ profession: "farmer", supplies: { ammo: 5 } });
     await h.goScene("hunting");
     const s = await h.readStats();

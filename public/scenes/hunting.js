@@ -231,14 +231,15 @@ export default function register(k, engine) {
     const panel = (x, y, w, h, z = 51, opacity = 0.72) => k.add([
       k.rect(w, h, { radius: 6 }), k.pos(x, y), k.color(24, 26, 44), k.opacity(opacity), k.z(z),
     ]);
-    panel(8, 8, 624, 44);
+    const topBar = [panel(8, 8, 624, 44)];
     const roundsText = label("", 22, 30, 20);
     const meatText = label("", 618, 30, 20, "right");
     // Daylight: a bar the sun slides down as the hunt's 45 seconds go.
     const BAR = { x: 232, y: 30, w: 176, h: 8 };
-    k.add([k.rect(BAR.w, BAR.h, { radius: 4 }), k.pos(BAR.x, BAR.y), k.anchor("left"), k.color(70, 74, 104), k.z(52)]);
+    topBar.push(k.add([k.rect(BAR.w, BAR.h, { radius: 4 }), k.pos(BAR.x, BAR.y), k.anchor("left"), k.color(70, 74, 104), k.z(52)]));
     const light = k.add([k.rect(BAR.w, BAR.h, { radius: 4 }), k.pos(BAR.x, BAR.y), k.anchor("left"), k.color(...PALETTE.flowerGold), k.z(53)]);
     const sunDisc = k.add([k.circle(9), k.pos(BAR.x + BAR.w, BAR.y), k.anchor("center"), k.color(...PALETTE.sunCore), k.outline(2, k.rgb(...PALETTE.outline)), k.z(54)]);
+    topBar.push(roundsText, meatText, light, sunDisc);
 
     const hint = k.add([k.text("", { size: 18, width: 560, align: "center" }), k.pos(W / 2, 78), k.anchor("center"), k.color(...PALETTE.cloud), k.z(52), k.opacity(1)]);
     const hintBack = panel(0, 62, 10, 32);
@@ -283,8 +284,8 @@ export default function register(k, engine) {
       else field.stop();
     }, { color: PALETTE.stone, keys: ["escape"] });
 
-    // The results sit at the top, clear of the fallen animals.
-    const PANEL = { x: 60, y: 62, w: 520, h: 132 };
+    // The results take the top bar's place, clear of the fallen animals.
+    const PANEL = { x: 60, y: 10, w: 520, h: 128 };
     const board = panel(PANEL.x, PANEL.y, PANEL.w, PANEL.h, 56, 0.88);
     const title = k.add([k.text("", { size: 24, width: PANEL.w - 30, align: "center" }), k.pos(W / 2, PANEL.y + 32), k.anchor("center"), k.color(...PALETTE.flowerGold), k.z(57)]);
     const body = k.add([k.text("", { size: 18, width: PANEL.w - 20, align: "center", lineSpacing: 6 }), k.pos(W / 2, PANEL.y + 86), k.anchor("center"), k.color(...PALETTE.cloud), k.z(57)]);
@@ -297,6 +298,7 @@ export default function register(k, engine) {
     const giveUp = button("Leave it", { w: 170, at: () => k.vec2(W / 2 + 6, PANEL.y + PANEL.h + 10) }, () => { if (k.time() - since > 0.4) leave(); }, { color: PALETTE.stone, keys: ["escape"] });
     function showBoard(head, text, ...which) {
       board.hidden = title.hidden = body.hidden = !head;
+      for (const o of topBar) o.hidden = !!head;
       title.text = head;
       body.text = text;
       for (const b of [goOn, again, giveUp]) b.show(which.includes(b));
@@ -383,6 +385,12 @@ export default function register(k, engine) {
     }
     k.onKeyPress("space", () => { marksman = true; shoot(sight.at.x, sight.at.y); });
 
+    // The "turn your phone sideways" page lies over the game: wait for the hunter.
+    const covered = () => {
+      const page = window.innerHeight > window.innerWidth && document.getElementById("rotate-hint");
+      return !!page && window.getComputedStyle(page).display !== "none";
+    };
+
     // ── Every frame ──
     let wasOver = false, shaped = "";
     k.onUpdate(() => {
@@ -394,7 +402,7 @@ export default function register(k, engine) {
         for (const b of buttons) b.lay();
         sight.aim(sight.at.x, sight.at.y);
       }
-      field.step(k.dt() * 1000);
+      if (!covered()) field.step(k.dt() * 1000);
       animals2D(!in3D);
 
       roundsText.text = `${field.roundsLeft} round${field.roundsLeft === 1 ? "" : "s"}`;

@@ -51,6 +51,7 @@ for (const [name, [shape, query, miles, tone, signature]] of Object.entries(SHOT
   });
   await page.goto(`${url}/${query}`, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => !!window.engine && window.k?.getSceneName?.() === 'title', null, { timeout: 60000 });
+  await page.evaluate(() => document.getElementById('rotate-hint')?.classList.add('dismissed')); // "Play in portrait anyway"
   const in3D = !query.includes('test');
   if (in3D) await page.waitForFunction(() => { const t = window.__three; return t?.ready && Object.values(t.gameModels).every((m) => m === 'glb') && t.wagonModel === 'glb'; }, null, { timeout: 90000 });
   await page.evaluate(([mi, tn, sig]) => {

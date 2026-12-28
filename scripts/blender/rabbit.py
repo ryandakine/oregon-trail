@@ -8,7 +8,8 @@
 #     shins and no neck: it is small, it hops, and it sits up between hops.
 #   - One material, `hide`; all colour is per vertex. No animation, no textures.
 #
-# Twice the size of a real one, ears and all, or a phone would show a speck.
+# Half as big again as a real one, or a phone would show a speck. It is modelled
+# at 1.0 below and shrunk as a whole at the end.
 
 import os
 import sys
@@ -91,4 +92,5 @@ build("head", head(), hide, (0.27, 0, 0.40), body)
 for tag, make, y in (("fl", front_leg, 0.055), ("fr", front_leg, -0.055), ("hl", hind_leg, 0.120), ("hr", hind_leg, -0.120)):
     top, up = make(y)
     build("leg_" + tag, up, hide, top, body)
+body["ob"].scale = (0.86, 0.86, 0.86)
 export(OUT, budget=6000)

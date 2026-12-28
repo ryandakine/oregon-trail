@@ -38,10 +38,16 @@ describe("agency + virality features", () => {
     expect(await countAreas()).toBeGreaterThanOrEqual(3); // ford + caulk + ferry
   });
 
-  it("T-tap-hunting: hunting exposes clickable option buttons", async () => {
+  it("T-tap-hunting: the way out of a hunt is a button; the animals are not hit areas", async () => {
     await h.seedEngine({ profession: "farmer", supplies: { ammo: 20 } });
     await h.goScene("hunting");
-    expect(await countAreas()).toBeGreaterThanOrEqual(4); // 5/10/20/cancel
+    // The shooting itself is hunt.test.ts. An area() on an animal would swallow
+    // taps the field has to judge (lib/hunt-field.mjs).
+    const s = await h.page.evaluate(() => {
+      const all = window.k.get("area") as Array<{ hidden: boolean; is(t: string): boolean }>;
+      return { shown: all.filter((o) => !o.hidden).length, others: all.filter((o) => !o.is("hunt-button")).length };
+    });
+    expect(s).toEqual({ shown: 1, others: 0 });
   });
 
   it("T-tap-death: death scene is tap-reachable (download + continue)", async () => {
@@ -110,7 +116,7 @@ describe("agency + virality features", () => {
     return h.page.evaluate(async ({ trigger, fail }) => {
       const e = window.engine;
       const notices = window.k.get("*", { recursive: true })
-        .filter((o: { text?: string }) => o.text === "You'll hunt at the next chance.").length;
+        .filter((o: { text?: string }) => o.text === "Hunt next").length;
       const whileLoading = e.state;
       if (fail) window.__day.reject(new Error("offline"));
       else window.__day.resolve({ signed_state: e.signedState, trigger, trigger_data: {}, summaries: [], days_advanced: 1 });
@@ -300,23 +306,44 @@ describe("agency + virality features", () => {
     expect(s.kaplayErrors).toEqual([]);
   });
 
-  // ── §1.5 wait overlay subscribes to 'loading' and does not name a vendor ──
-  it("T-loading-overlay: emit('loading', true) shows the AI overlay, false hides it", async () => {
-    const result = await h.page.evaluate(() => {
+  // ── §1.5 the waiting line subscribes to 'loading' and does not name a vendor ──
+  it("T-loading-overlay: a wait on the trail shows one small line, not a cover, and taps pass through", async () => {
+    const result = await h.page.evaluate(async () => {
       // Not on the TONE scene (which runs its own inline loading state).
       window.engine.state = "TRAVEL";
       window.engine.emit("loading", true);
-      const el = document.getElementById("ai-loading");
-      const shownDisplay = el ? getComputedStyle(el).display : "missing";
-      const shownText = el ? el.textContent : "";
+      const el = document.getElementById("ai-loading")!;
+      const early = el.textContent; // a quick answer never flickers a line
+      await new Promise((r) => setTimeout(r, 1700));
+      const css = getComputedStyle(el), line = el.querySelector("p")!.getBoundingClientRect();
+      const out = {
+        early, text: el.textContent, display: css.display, background: css.backgroundColor, pointer: css.pointerEvents,
+        share: (line.width * line.height) / (innerWidth * innerHeight),
+        under: document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.tagName,
+      };
       window.engine.emit("loading", false);
-      const hiddenDisplay = el ? getComputedStyle(el).display : "missing";
-      return { shownDisplay, shownText, hiddenDisplay };
+      return { ...out, after: getComputedStyle(el).display };
     });
-    expect(result.shownDisplay).not.toBe("none");
-    expect(result.shownText).toContain("Written live as you play.");
-    expect(result.shownText).not.toContain("Claude");
-    expect(result.hiddenDisplay).toBe("none");
+    expect(result.early).toBe("");
+    expect(result.display).not.toBe("none");
+    expect(result.text!.length).toBeGreaterThan(5);
+    expect(result.text).not.toContain("Claude");
+    expect(result.background).toBe("rgba(0, 0, 0, 0)"); // the trail stays in view
+    expect(result.share).toBeLessThan(0.12);
+    expect(result.pointer).toBe("none");
+    expect(result.under).toBe("CANVAS");
+    expect(result.after).toBe("none");
+  });
+
+  it("T-loading-hold: off the trail a wait holds taps, so one choice cannot be sent twice", async () => {
+    const pointer = await h.page.evaluate(() => {
+      window.engine.state = "RIVER";
+      window.engine.emit("loading", true);
+      const at = document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.id;
+      window.engine.emit("loading", false);
+      return at;
+    });
+    expect(pointer).toBe("ai-loading");
   });
 
   it("T-loading-overlay-tone: overlay is suppressed on the TONE scene", async () => {
