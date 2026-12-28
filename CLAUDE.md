@@ -15,7 +15,7 @@
 
 1. Read this file, then the plan file matching the task: `PLAN.md` (original architecture, 59-decision audit trail), `THREEJS_REBUILD_PLAN.md` (3D layer), `DIFFICULTY_SYSTEM_PLAN.md`, `RATE_LIMIT_SPEND_CAP_PLAN.md`, `BITTER_PATH_PLAN.md`/`BITTER_PATH_C3_PLAN.md` — `ls *.md` for the current set, it grows.
 2. `git status && git log --oneline -5`.
-3. `npx vitest run` — confirm green before and after (716 passed / 1 skipped across 52 files: 19 worker suites, 33 frontend suites mixing vitest and Playwright scene smokes).
+3. `npx vitest run` — confirm green before and after (717 passed / 1 skipped across 52 files: 19 worker suites, 33 frontend suites mixing vitest and Playwright scene smokes).
 4. State your understanding of the task before editing anything. Ask when uncertain — every time, not just when stuck. Prefer the smallest change that works; open a separate task before refactoring anything not asked for.
 
 **The things that matter most:**
@@ -178,7 +178,7 @@ System prompts per tier in `prompt-templates.ts`; user prompt assembled in `prom
   - Phone frame rate: open the site with `?phonetest`.
   - Health check: `curl -sf https://trail.osi-cyber.com` returns 200.
   - No CI, no git-provider auto-deploy — manual, run from repo root.
-- **Tests:** `npx vitest run` (or `bun run test`) — must be green (716 passed / 1 skipped) before committing.
+- **Tests:** `npx vitest run` (or `bun run test`) — must be green (717 passed / 1 skipped) before committing.
 - **Local dev:** `npx wrangler dev` (worker on :8787) + `npx serve public`. Override `engine.js`'s hardcoded prod URL to `http://localhost:8787` manually.
 - **CORS:** `ALLOWED_ORIGIN` env var is read but unset in `wrangler.toml` → defaults to `*`. Set explicitly if origin restriction is needed.
 - **Active branch:** `kaplay-rebuild`. `master` still holds the old ASCII terminal UI and is the Pages `production_branch`.
