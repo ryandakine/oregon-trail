@@ -79,7 +79,7 @@ export function addTopHud(k, engine) {
 
   mkText(k, "FOOD",  s0, 16, S.label, PALETTE.parchment, tag);
   const initialFood = engine.supplies?.food ?? 0;
-  const foodText  = mkText(k, String(initialFood), fX, 14, S.body, PALETTE.goldBright, tag);
+  const foodText  = mkText(k, engine.formatCount(initialFood), fX, 14, S.body, PALETTE.goldBright, tag);
   mkText(k, "MILES", s1, 16, S.label, PALETTE.parchment, tag);
   const milesText = mkText(k, String(engine.milesTraveled ?? 0), mX, 14, S.body, PALETTE.goldBright, tag);
   mkText(k, "OXEN",  s2, 16, S.label, PALETTE.parchment, tag);
@@ -190,7 +190,7 @@ export function updateHud(k, engine, hudState) {
   const top = hudState.top, bottom = hudState.bottom;
   top.dateText.text  = engine.formatDate(engine.currentDate);
   const food = engine.supplies?.food ?? 0;
-  top.foodText.text  = String(food);
+  top.foodText.text  = engine.formatCount(food);
   // Rations burn every simulated day, so any-decrease would pulse on every
   // advance and signal nothing. Alarm only on event-scale losses or on
   // crossing into the danger zone.
@@ -209,6 +209,8 @@ export function updateHud(k, engine, hudState) {
 
   bottom.icons.forEach((icon, i) => {
     k.destroyAll(icon.tag);
+    // Each answer from the server brings a new party, so look the person up again.
+    icon.member = engine.party?.members?.[i] ?? icon.member;
     const state = hpState(icon.member);
     icon.tag = drawHealthIcon(k, icon.cx, icon.cy, state, bottom.tag);
     const prev = _prevHealthByIndex.get(i);

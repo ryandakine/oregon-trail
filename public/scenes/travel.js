@@ -569,6 +569,9 @@ export default function register(k, engine) {
     });
     keys.on("h", goHunt);
 
+    const openLedger = () => engine.emit("openLedger");
+    addActionPill(k, { x: 536, y: 340, w: 96, h: 26, label: "(L) Ledger", onClick: openLedger, z: 60 });
+
     const soundLabelFor = () => (window.audio?.isMuted?.() ? "(M) Muted" : "(M) Sound");
     const soundPill = addActionPill(k, {
       x: 536, y: 372, w: 96, h: 26,
@@ -712,7 +715,7 @@ export default function register(k, engine) {
           return [
             `Date: ${engine.formatDate(engine.currentDate)}`,
             `Miles: ${engine.milesTraveled} / 1764`,
-            `Food: ${sup2?.food ?? 0} lbs`,
+            `Food: ${engine.formatTotal("food", sup2?.food)}`,
             `Oxen: ${sup2?.oxen ?? 0}`,
             `Money: ${engine.formatMoney(sup2?.money ?? 0)}`,
             "",
@@ -827,7 +830,7 @@ export default function register(k, engine) {
         const campSummaryText = (s) => {
           if (!s) return "The party makes camp for the night.";
           const bits = [];
-          if (typeof s.food_consumed === "number") bits.push(`${s.food_consumed} lbs of food eaten`);
+          if (typeof s.food_consumed === "number") bits.push(`${engine.formatCount(s.food_consumed)} lbs of food eaten`);
           const healed = Array.isArray(s.healed) ? s.healed.length : 0;
           if (healed > 0) bits.push(`${healed} ${healed === 1 ? "member" : "members"} rested easier`);
           const head = `Camped for a day${bits.length ? " — " + bits.join(", ") : ""}.`;
@@ -898,6 +901,7 @@ export default function register(k, engine) {
       { x: 536, y: 404, w: 96, h: 26, act: () => engine.togglePause() },
       { x: 8, y: 404, w: 92, h: 26, act: goHunt },
       { x: 536, y: 372, w: 96, h: 26, act: () => window.audio?.toggleMute() },
+      { x: 536, y: 340, w: 96, h: 26, act: openLedger },
       { x: 8, y: 62, w: 176, h: 26, act: cyclePace },
       { x: 192, y: 62, w: 200, h: 26, act: cycleRations },
     ]);

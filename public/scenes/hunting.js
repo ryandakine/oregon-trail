@@ -333,6 +333,18 @@ export default function register(k, engine) {
 
     backingFor3D(k, { x: 30, y: 226, w: W - 60, h: 68, z: 51, when: () => !!resultsObj.text });
 
+    // What moved the food and ammunition since the last stop.
+    const ledgerObj = k.add([
+      k.text("", { size: 13, width: W - 80, align: "center" }),
+      k.pos(W / 2, 300),
+      k.anchor("top"),
+      k.color(...PALETTE.cloud),
+      k.z(52),
+    ]);
+    const ledgerBacking = k.add([
+      k.rect(W - 60, 10, { radius: 4 }), k.pos(30, 294), k.color(...PALETTE.silhouetteNear), k.opacity(0), k.z(51),
+    ]);
+
     const instructObj = k.add([
       k.text("Choose how many rounds to spend:", { size: 14 }),
       k.pos(W / 2, 108),
@@ -442,6 +454,11 @@ export default function register(k, engine) {
 
       let resultText = narrative || `You used ${shotsUsed} rounds and got ${foodGained} lbs of food.`;
       resultsObj.text = resultText;
+      ledgerObj.text = (results?.ledger || []).join("\n");
+      if (ledgerObj.text) {
+        ledgerBacking.height = k.formatText({ text: ledgerObj.text, size: 13, width: W - 80 }).height + 12;
+        ledgerBacking.opacity = 0.8;
+      }
       instructObj.text = "Press ENTER, (C), or tap to continue";
       ammoText.text = `Ammunition: ${(engine.supplies?.ammo || 0)} rounds`;
 

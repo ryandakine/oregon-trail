@@ -270,6 +270,13 @@ const TRAVEL_DWELL_READ_MS = 3800;   // routine beat with floating text on scree
 // player never trips it, short enough that the run can't strand in EVENT/RIVER.
 const RESULT_BEAT_MAX_MS = 60000;
 
+const LEDGER_ROUND = (n) => Math.round(n * 100) / 100;
+const LEDGER_UNITS = {
+  food: ['lb food', 'lbs food'], ammo: ['round', 'rounds'], oxen: ['ox', 'oxen'],
+  clothing: ['set of clothing', 'sets of clothing'], spare_parts: ['spare part', 'spare parts'],
+  medicine: ['dose of medicine', 'doses of medicine'], health: ['health', 'health'],
+};
+
 const DELTA_KEYS = ['food', 'ammo', 'money', 'oxen', 'clothing', 'spare_parts', 'medicine'];
 const DELTA_LABELS = {
   food: 'Food', ammo: 'Ammo', money: 'Money', oxen: 'Oxen',
@@ -289,6 +296,10 @@ class GameEngine {
     this.currentBitterPathMeta = null;
     this._resolvingBitterPath = false;
     this.rumor = null;
+    // Every change to a supply or to someone's health this run: {date, cause,
+    // item, member?, delta, total}. The server writes the entries.
+    this.ledger = [];
+    this._ledgerShown = 0;
     this.listeners = {};
     this.apiBase = 'https://oregon-trail-api.trails710.workers.dev';
     this.fullJournal = [];
@@ -510,6 +521,8 @@ class GameEngine {
         leaderName: this.leaderName,
         memberNames: this.memberNames,
         fullJournal: this.fullJournal,
+        ledger: this.ledger,
+        ledgerShown: this._ledgerShown,
         activeChallenge: this.activeChallenge,
         currentEvent: this.currentEvent,
         currentRiver: this.currentRiver,
@@ -630,6 +643,82 @@ class GameEngine {
     return data;
   }
 
+  // ── Ledger ───────────────────────────────────
+
+  // The only way a server answer becomes the current state. Its ledger entries
+  // are added, then checked against the totals the player sees: a change the
+  // entries don't cover gets an entry of its own, so the two always agree.
+  _accept(res, cause) {
+    const was = this.signedState ? this._totals() : null;
+    this.signedState = res.signed_state;
+    if (was) {
+      const running = { ...was };
+      for (const entry of res.ledger || []) {
+        this.ledger.push(entry);
+        running[entry.member ? `health:${entry.member}` : entry.item] = entry.total;
+      }
+      // An older server sends no entries; then all we know is what was asked for.
+      const why = res.ledger ? 'Unexplained change' : cause;
+      for (const [key, total] of Object.entries(this._totals())) {
+        const delta = LEDGER_ROUND(total - (running[key] ?? total));
+        if (Math.abs(delta) < 0.05) continue;
+        const [item, member] = key.split(/:(.*)/s);
+        this.ledger.push({ date: this.currentDate, cause: why, item, ...(member ? { member } : {}), delta, total: LEDGER_ROUND(total) });
+        if (res.ledger) console.warn('ledger_mismatch', key, delta);
+      }
+    }
+    this.emit('ledgerChanged');
+  }
+
+  _totals() {
+    const out = {};
+    for (const key of DELTA_KEYS) out[key] = this.supplies?.[key] ?? 0;
+    for (const m of (this.party?.members || [])) out[`health:${m.name}`] = m.health;
+    return out;
+  }
+
+  resetLedger(entries = [], shown = entries.length) {
+    this.ledger = entries;
+    this._ledgerShown = shown;
+  }
+
+  // "+25 lbs food", "−$1.00", "−10 rounds"
+  formatChange(item, delta) {
+    return `${delta > 0 ? '+' : '−'}${this.formatAmount(item, Math.abs(delta))}`;
+  }
+
+  formatAmount(item, n) {
+    if (item === 'money') return this.formatMoney(n);
+    const shown = this.formatCount(n);
+    return `${shown} ${LEDGER_UNITS[item][shown === '1' ? 0 : 1]}`;
+  }
+
+  // A running total. The status bar and the ledger both print it this way.
+  formatTotal(item, n) {
+    if (item === 'money') return this.formatMoney(n);
+    return item === 'food' ? `${this.formatCount(n)} lbs` : this.formatCount(n);
+  }
+
+  // Rations come out in fractions of a pound; show one decimal at most.
+  formatCount(n) {
+    return String(Math.round((n ?? 0) * 10) / 10);
+  }
+
+  // What moved since the last result the player was shown, one line per supply:
+  // "Trade: +25 lbs food. Trail rations: −15 lbs food. Total: 490 lbs."
+  takeLedgerLines() {
+    const fresh = this.ledger.slice(this._ledgerShown);
+    this._ledgerShown = this.ledger.length;
+    this._saveRun();
+    return DELTA_KEYS.flatMap((item) => {
+      const byCause = new Map();
+      for (const e of fresh) if (e.item === item) byCause.set(e.cause, (byCause.get(e.cause) || 0) + e.delta);
+      if (!byCause.size) return [];
+      const steps = [...byCause].map(([cause, delta]) => `${cause}: ${this.formatChange(item, delta)}`);
+      return [`${steps.join('. ')}. Total: ${this.formatTotal(item, this.supplies[item])}.`];
+    });
+  }
+
   // ── Game State Accessors ─────────────────────
 
   get gameState() {
@@ -715,7 +804,9 @@ class GameEngine {
       if (this.activeChallenge) body.challenge_id = this.activeChallenge;
 
       const res = await this.api('/api/start', body);
-      this.signedState = res.signed_state;
+      this.signedState = null;
+      this.resetLedger();
+      this._accept(res, 'Setting out');
       this.rumor = res.rumor || null;
       this.fullJournal = [];
       try {
@@ -739,7 +830,7 @@ class GameEngine {
         signed_state: this.signedState,
         purchases,
       });
-      this.signedState = res.signed_state;
+      this._accept(res, 'Bought at the general store');
       this._saveRun();
       this.emit('loading', false);
       this.transition('TRAVEL');
@@ -773,7 +864,7 @@ class GameEngine {
       if (this.pendingRations) body.rations = this.pendingRations;
 
       const res = await this.api('/api/advance', body);
-      this.signedState = res.signed_state;
+      this._accept(res, 'On the trail');
       this.pendingPace = null;
       this.pendingRations = null;
 
@@ -934,7 +1025,7 @@ class GameEngine {
       const sign = d > 0 ? '+' : '−';
       const mag = Math.abs(d);
       if (key === 'money') parts.push(`Money ${sign}${this.formatMoney(mag)}`);
-      else if (key === 'food') parts.push(`Food ${sign}${mag} lbs`);
+      else if (key === 'food') parts.push(`Food ${sign}${this.formatCount(mag)} lbs`);
       else parts.push(`${DELTA_LABELS[key]} ${sign}${mag}`);
     }
     if (deltas.died?.length) parts.push(`${deltas.died.join(', ')} did not survive`);
@@ -977,7 +1068,7 @@ class GameEngine {
         event,
         choice_index: choiceIndex,
       });
-      this.signedState = res.signed_state;
+      this._accept(res, event.title || 'Trail event');
       this.currentEvent = null;
       this._saveRun();
       this.emit('loading', false);
@@ -989,6 +1080,7 @@ class GameEngine {
         // applies the choice, so the freshly signed state carries the outcome
         // line. Fall back to the event body if journal is empty.
         outcome: this.gameState?.journal?.slice(-1)[0] || event.journal_entry || '',
+        ledger: this.takeLedgerLines(),
         deltas: this._statsDelta(before, this._statsSnapshot()),
       });
       this._holdResultBeat(() => this.transition('TRAVEL'));
@@ -1018,7 +1110,7 @@ class GameEngine {
         event: this.currentBitterPath,
         choice_index: choiceIndex,
       });
-      this.signedState = res.signed_state;
+      this._accept(res, this.currentBitterPath?.title);
       const outcome = res.outcome;
       this.currentBitterPath = null;
       this.currentBitterPathMeta = null;
@@ -1052,7 +1144,7 @@ class GameEngine {
         signed_state: this.signedState,
         event: this.currentBitterPath,
       });
-      this.signedState = res.signed_state;
+      this._accept(res, this.currentBitterPath?.title);
       this.currentBitterPath = null;
       this.currentBitterPathMeta = null;
       this._saveRun();
@@ -1126,7 +1218,7 @@ class GameEngine {
         crossing_id: this.currentRiver.id,
         choice,
       });
-      this.signedState = res.signed_state;
+      this._accept(res, `Crossing ${this.currentRiver.name}`);
       this.currentRiver = null;
       this._saveRun();
       this.emit('loading', false);
@@ -1136,6 +1228,7 @@ class GameEngine {
       this.emit('riverResolved', {
         narrative: res.narrative,
         choice,
+        ledger: this.takeLedgerLines(),
         deltas: this._statsDelta(before, this._statsSnapshot()),
       });
       this._holdResultBeat(() => this.transition('TRAVEL'));
@@ -1153,6 +1246,7 @@ class GameEngine {
     }
 
     this.emit('loading', true);
+    const from = this.ledger.length;
     try {
       const body = {
         signed_state: this.signedState,
@@ -1164,11 +1258,15 @@ class GameEngine {
       }
 
       const res = await this.api('/api/landmark', body);
-      this.signedState = res.signed_state;
+      this._accept(res, `At ${this.currentLandmark?.name}`);
       this._saveRun();
       this.emit('loading', false);
       // Re-render landmark with updated state and message
-      this.emit('landmarkActionResult', { action, message: res.message });
+      this.emit('landmarkActionResult', {
+        action,
+        message: res.message,
+        changes: this.ledger.slice(from).filter((e) => e.item !== 'health').map((e) => this.formatChange(e.item, e.delta)).join(', '),
+      });
     } catch (e) {
       this.emit('loading', false);
       this.emit('error', { message: e.message, recoverable: true });
@@ -1255,10 +1353,10 @@ class GameEngine {
         signed_state: this.signedState,
         ammo_spent: ammoSpent,
       });
-      this.signedState = res.signed_state;
+      this._accept(res, 'Hunting');
       this._saveRun();
       this.emit('loading', false);
-      this.emit('huntResults', res.results);
+      this.emit('huntResults', { ...res.results, ledger: this.takeLedgerLines() });
     } catch (e) {
       this.emit('loading', false);
       this.emit('error', { message: e.message, recoverable: true });
@@ -1280,7 +1378,7 @@ class GameEngine {
       const res = await this.api('/api/camp', {
         signed_state: this.signedState,
       }, { whilePaused: true });
-      this.signedState = res.signed_state;
+      this._accept(res, 'Day of rest');
       this._saveRun();
       this.emit('loading', false);
       this.track('camp_made');
@@ -1363,8 +1461,11 @@ class GameEngine {
     this.setPaused(false);
     for (const t of [...this._timers]) t.cancel();
     this.signedState = null;
+    this.resetLedger();
     this.shareInfo = null;
     this.currentEvent = null;
+    this.currentRiver = null;
+    this.currentLandmark = null;
     this.currentBitterPath = null;
     this.currentBitterPathMeta = null;
     this._resolvingBitterPath = false;

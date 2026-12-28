@@ -245,6 +245,7 @@ function onKeyDown(e) {
     return;
   }
   if (key === "p" && (engine.paused || screen?.pausable)) engine.togglePause();
+  else if (key === "l" && screen?.pausable) engine.emit("openLedger");
   else if (key === "m") window.audio?.toggleMute();
 }
 

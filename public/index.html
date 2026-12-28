@@ -334,7 +334,7 @@
       outline-offset: 2px;
     }
     body:not(.no-focus-ring) #newspaper-overlay :is(button, a):focus { outline-color: #a33a12 !important; }
-    #pause-button {
+    #pause-button, #ledger-button {
       display: none;
       position: fixed;
       right: 6px;
@@ -350,8 +350,9 @@
       letter-spacing: 1px;
       cursor: pointer;
     }
-    #pause-button.active { display: block; }
-    #pause-overlay {
+    #ledger-button { right: 56px; }
+    #pause-button.active, #ledger-button.active { display: block; }
+    #pause-overlay, #ledger-overlay {
       display: none;
       position: fixed;
       inset: 0;
@@ -364,10 +365,34 @@
       font-family: Georgia, 'Times New Roman', serif;
       text-align: center;
     }
-    #pause-overlay.active { display: flex; }
+    #pause-overlay.active, #ledger-overlay.active { display: flex; }
+    #ledger-overlay { z-index: 280; }
+    .ledger-panel {
+      display: flex;
+      flex-direction: column;
+      width: min(620px, 100%);
+      max-height: 100%;
+      text-align: left;
+    }
+    .ledger-panel h2 { color: #d4a017; font-size: 22px; margin-bottom: 8px; }
+    .ledger-totals {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+      gap: 4px 10px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid rgba(212, 160, 23, 0.5);
+    }
+    .ledger-totals dt { font-size: 12px; opacity: 0.75; }
+    .ledger-totals dd { font-size: 15px; font-weight: 700; }
+    .ledger-rows { flex: 1 1 auto; min-height: 60px; overflow-y: auto; list-style: none; margin: 8px 0; }
+    .ledger-rows li { padding: 6px 0; border-bottom: 1px solid rgba(212, 160, 23, 0.18); font-size: 14px; }
+    .ledger-rows span { display: block; }
+    .ledger-date { font-size: 12px; opacity: 0.75; }
+    .ledger-gain { color: #a9d18e; }
+    .ledger-loss { color: #f0a58f; }
     #pause-overlay h2 { color: #d4a017; font-size: 32px; letter-spacing: 2px; margin-bottom: 10px; }
     #pause-overlay p { margin-bottom: 18px; }
-    #pause-overlay button {
+    #pause-overlay button, #ledger-overlay button {
       min-height: 44px;
       padding: 10px 22px;
       border: 1px solid #d4a017;

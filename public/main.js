@@ -5,6 +5,7 @@ import { createTrailAudio } from "./lib/audio.mjs";
 import { preloadGameAssets } from "./lib/assets.mjs";
 import { installInput, closeScreen } from "./lib/input.mjs";
 import { installPause } from "./lib/pause.mjs";
+import { installLedger } from "./lib/ledger.mjs";
 
 window.__ERRORS = [];
 window.addEventListener("error", (e) => window.__ERRORS.push({ msg: e.message, src: e.filename, line: e.lineno }));
@@ -118,6 +119,7 @@ document.addEventListener("visibilitychange", () => {
 
 installInput(k, engine);
 installPause(k, engine);
+installLedger(k, engine);
 
 // Wait overlay for each live model call. The worker is Cloudflare Workers AI
 // (wrangler.toml LLM_PROVIDER), so this line must not name Claude. The tone

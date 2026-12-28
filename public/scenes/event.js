@@ -1,5 +1,5 @@
 import * as draw from "../lib/draw.mjs";
-import { addTopHud, addBottomHud } from "../lib/hud.mjs";
+import { addTopHud, addBottomHud, updateHud } from "../lib/hud.mjs";
 import { openKeys } from "../lib/input.mjs";
 
 const MOTION_OK = !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -79,8 +79,10 @@ export default function register(k, engine) {
       k.z(49),
     ]);
 
-    addTopHud(k, engine);
-    addBottomHud(k, engine);
+    const hud = { top: addTopHud(k, engine), bottom: addBottomHud(k, engine) };
+    const onLedger = () => updateHud(k, engine, hud);
+    engine.on("ledgerChanged", onLedger);
+    k.onSceneLeave(() => engine.off("ledgerChanged", onLedger));
 
     // ── Show HTML overlay ──
     if (!eventData) {
@@ -250,17 +252,22 @@ export default function register(k, engine) {
     // travel the instant /api/choice resolved, and travel floated the text for
     // ~300ms before its own scene was torn down. Now the panel stays and
     // repaints with what happened, what it cost, and a Continue button.
-    function showResultBeat({ choiceLabel, outcome, deltas }) {
+    function showResultBeat({ choiceLabel, outcome, deltas, ledger = [] }) {
       clearAutoTimer();
       choiceButtons.length = 0;
-      const deltaLine = engine.formatDeltas?.(deltas) || "";
+      // With a ledger, each supply's line says what moved it since the last stop
+      // (rations included), so only health is left to the short form.
+      const deltaLine = [
+        ...ledger,
+        engine.formatDeltas?.(ledger.length ? { health: deltas?.health, died: deltas?.died } : deltas),
+      ].filter(Boolean).join("\n");
       content.innerHTML =
         `<h2>${escapeHtml(title)}</h2>` +
         (choiceLabel
           ? `<p style="color:#b89b5e;font-style:italic;">You chose: ${escapeHtml(choiceLabel)}</p>`
           : "") +
         `<p>${escapeHtml(outcome || "The party moves on.")}</p>` +
-        `<p style="color:#d4a017;font-size:14px;letter-spacing:0.3px;">${escapeHtml(deltaLine || "Nothing in the wagon changed.")}</p>` +
+        `<p style="color:#d4a017;font-size:14px;letter-spacing:0.3px;white-space:pre-line;">${escapeHtml(deltaLine || "Nothing in the wagon changed.")}</p>` +
         `<div id="event-continue" style="margin-top:20px;"></div>`;
       overlay.classList.add("active", "tableau");
 

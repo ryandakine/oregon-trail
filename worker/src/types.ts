@@ -422,6 +422,19 @@ export interface DaySummary {
   events: string[];
 }
 
+// One change to a supply or to a person's health: what, why, how much, and the
+// total it left. Response-only, like ShareInfo; the client keeps the history.
+export type LedgerItem = keyof Supplies | "health";
+
+export interface LedgerEntry {
+  date: string;
+  cause: string;
+  item: LedgerItem;
+  member?: string; // set when item is "health"
+  delta: number;
+  total: number;
+}
+
 // Share payload attached to terminal responses (advance arrival/wipe,
 // newspaper). Response-only — never part of GameState (a stored score is a
 // replay/forgery surface; computed-on-demand is not).
@@ -434,6 +447,7 @@ export interface ShareInfo {
 export interface AdvanceResponse {
   days_advanced: number;
   summaries: DaySummary[];
+  ledger: LedgerEntry[];
   trigger: TriggerType;
   trigger_data: unknown;
   // Secondary payload used by the bitter_path trigger to carry the simulation
@@ -485,6 +499,7 @@ export interface CampSummary {
 
 export interface CampResponse {
   signed_state: SignedGameState;
+  ledger: LedgerEntry[];
   summary: CampSummary;
 }
 

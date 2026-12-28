@@ -286,6 +286,7 @@ export default function register(k, engine) {
     }
     function resumeRun() {
       engine.signedState = savedRun.signedState;
+      engine.resetLedger(savedRun.ledger, savedRun.ledgerShown);
       engine.profession = savedRun.profession;
       engine.leaderName = savedRun.leaderName;
       engine.memberNames = savedRun.memberNames;
