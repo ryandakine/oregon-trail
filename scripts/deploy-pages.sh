@@ -68,7 +68,14 @@ SW_FILE="public/sw.js"
 SW_PLACEHOLDER="oregon-trail-kaplay-v8-hyperfall-polish"
 GIT_SHA="$(git rev-parse --short HEAD 2>/dev/null || true)"
 
+# The same sha goes into version.json: the title screen shows it, and
+# https://trail.osi-cyber.com/version.json tells anyone which commit is live.
+VERSION_FILE="public/version.json"
+
 restore_sw() {
+  if [ -n "${VERSION_STAMPED:-}" ]; then
+    echo '{ "build": "dev" }' > "$VERSION_FILE"
+  fi
   if [ -n "${SW_STAMPED:-}" ] && [ -f "$SW_FILE" ]; then
     sed -i "s/${SW_PLACEHOLDER}-${GIT_SHA}/${SW_PLACEHOLDER}/" "$SW_FILE"
   fi
@@ -81,6 +88,12 @@ if [ -n "$GIT_SHA" ] && grep -q "'${SW_PLACEHOLDER}'" "$SW_FILE"; then
   echo "=== Stamped sw.js CACHE_NAME with git sha ${GIT_SHA} ==="
 else
   echo "=== sw.js CACHE_NAME not stamped (no git sha or placeholder absent) ===" >&2
+fi
+
+if [ -n "$GIT_SHA" ]; then
+  VERSION_STAMPED=1
+  echo "{ \"build\": \"${GIT_SHA}\" }" > "$VERSION_FILE"
+  echo "=== Stamped version.json with ${GIT_SHA} ==="
 fi
 
 # ── 2. Preview deploy ────────────────────────────────────
