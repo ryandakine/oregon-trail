@@ -71,6 +71,8 @@ GIT_SHA="$(git rev-parse --short HEAD 2>/dev/null || true)"
 # The same sha goes into version.json: the title screen shows it, and
 # https://trail.osi-cyber.com/version.json tells anyone which commit is live.
 VERSION_FILE="public/version.json"
+BUILD="$GIT_SHA"
+[ -z "$(git status --porcelain 2>/dev/null)" ] || BUILD="${GIT_SHA}-dirty"
 
 restore_sw() {
   if [ -n "${VERSION_STAMPED:-}" ]; then
@@ -92,8 +94,8 @@ fi
 
 if [ -n "$GIT_SHA" ]; then
   VERSION_STAMPED=1
-  echo "{ \"build\": \"${GIT_SHA}\" }" > "$VERSION_FILE"
-  echo "=== Stamped version.json with ${GIT_SHA} ==="
+  echo "{ \"build\": \"${BUILD}\" }" > "$VERSION_FILE"
+  echo "=== Stamped version.json with ${BUILD} ==="
 fi
 
 # ── 2. Preview deploy ────────────────────────────────────

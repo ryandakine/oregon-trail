@@ -143,5 +143,6 @@ export default function register(k, engine) {
     });
 
     renderStep();
+    keys.list(content);
   });
 }

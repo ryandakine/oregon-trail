@@ -350,6 +350,7 @@
       letter-spacing: 1px;
       cursor: pointer;
     }
+    #pause-button { z-index: 260; } /* above #ai-loading */
     #ledger-button { right: 56px; }
     #pause-button.active, #ledger-button.active { display: block; }
     #pause-overlay, #ledger-overlay {
@@ -366,7 +367,7 @@
       text-align: center;
     }
     #pause-overlay.active, #ledger-overlay.active { display: flex; }
-    #ledger-overlay { z-index: 280; }
+    #ledger-overlay { z-index: 280; background: rgba(8, 6, 4, 0.97); }
     .ledger-panel {
       display: flex;
       flex-direction: column;

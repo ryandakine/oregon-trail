@@ -1446,7 +1446,7 @@ export async function handleLandmark(
   const purchases: { supplyKey: keyof GameState["supplies"]; amount: number; name: string }[] = [];
 
   for (const tradeReq of body.trade_items) {
-    if (!tradeReq.item || typeof tradeReq.quantity !== "number" || tradeReq.quantity <= 0) {
+    if (!tradeReq.item || !Number.isInteger(tradeReq.quantity) || tradeReq.quantity <= 0) {
       return jsonResponse({ error: `invalid_trade_item: ${tradeReq.item}` }, 400, origin);
     }
 

@@ -25,13 +25,15 @@ export function installPause(k, engine) {
   document.body.append(button, panel);
 
   let dialog = null;
+  // While an answer loads, a cover over the canvas hides travel's own button.
+  let loading = false;
   button.addEventListener("click", () => engine.setPaused(true));
   panel.querySelector("button").addEventListener("click", () => engine.setPaused(false));
 
   const refresh = () => {
     const screen = currentScreen();
     const mine = !!screen?.pausable && !screen.ownPause;
-    button.classList.toggle("active", mine && !engine.paused);
+    button.classList.toggle("active", (mine || (loading && screen?.pausable)) && !engine.paused);
     const show = mine && engine.paused;
     panel.classList.toggle("active", show);
     if (show && !dialog) {
@@ -42,6 +44,7 @@ export function installPause(k, engine) {
       dialog = null;
     }
   };
+  engine.on("loading", (on) => { loading = on; refresh(); });
   engine.on("pauseChanged", refresh);
   engine.on("screenOpened", refresh);
   engine.on("stateChange", refresh);

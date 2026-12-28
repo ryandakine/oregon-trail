@@ -430,7 +430,8 @@ export interface LedgerEntry {
   date: string;
   cause: string;
   item: LedgerItem;
-  member?: string; // set when item is "health"
+  member?: string; // set when item is "health", with their place in the party,
+  person?: number; // since two people can share a name
   delta: number;
   total: number;
 }

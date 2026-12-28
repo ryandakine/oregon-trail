@@ -1,14 +1,14 @@
 // PRD OT-03: every change to a supply or to someone's health is written down
 // with its cause, shown short on the result, and in full one tap away. Played
 // against the real Worker code.
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, vi, beforeAll, afterAll } from "vitest";
 import { startHarness, type Harness } from "./harness";
 import { useLiveWorker } from "./live-worker";
 import historical from "../../worker/src/historical-context.json";
 
 type Obj = { text?: string; pos: { x: number; y: number } };
 type Kap = { get(tag: string): Obj[]; getSceneName(): string };
-type Entry = { date: string; cause: string; item: string; member?: string; delta: number; total: number };
+type Entry = { date: string; cause: string; item: string; member?: string; person?: number; delta: number; total: number };
 
 describe("ledger", () => {
   let h: Harness;
@@ -24,7 +24,7 @@ describe("ledger", () => {
     const r = await h.page.evaluate(() => {
       const e = window.engine as any;
       const last: Record<string, number> = {};
-      for (const x of e.ledger) last[x.member ? `health:${x.member}` : x.item] = x.total;
+      for (const x of e.ledger) last[x.item === "health" ? `health:${x.person}` : x.item] = x.total;
       const now = e._totals();
       const texts = (window.k as unknown as Kap).get("hud-top").map((o) => o.text);
       return { bad: Object.keys(last).filter((key) => Math.abs(last[key] - now[key]) > 0.05), texts, food: e.formatCount(e.supplies.food), causes: e.ledger.map((x: Entry) => x.cause) };
@@ -97,22 +97,21 @@ describe("ledger", () => {
   it("T-ledger-river: a tipped wagon says how much food and ammunition went", async () => {
     const seg = historical.segments.find((s) => s.river_crossings.length)!;
     const river = seg.river_crossings[0];
-    // Keep crossing until one goes wrong (3 in 10).
-    for (let i = 0; i < 40; i++) {
+    vi.spyOn(Math, "random").mockReturnValue(0.8); // the Worker runs in here; a float fails from 0.7 up
+    try {
       await trail((s) => { s.position.current_segment_id = seg.id; s.position.miles_traveled = river.mile_marker; });
       await h.page.evaluate((r) => { const e = window.engine as any; e.currentRiver = r; e.transition("RIVER", r); }, river as never);
       await waitScene("river");
       await engine(`await e.resolveRiver("caulk");`);
-      const tipped = (await entries()).find((e) => e.item === "food");
-      if (!tipped) continue;
+      const tipped = (await entries()).find((e) => e.item === "food")!;
       expect(tipped.cause).toBe(`Wagon tipped in ${river.name}`);
       const shown = await h.page.evaluate(() => (window.k as any).get("*").map((o: Obj) => o.text).filter(Boolean).join("\n"));
       expect(shown).toContain(`Wagon tipped in ${river.name}: −${-tipped.delta} lbs food. Total: ${tipped.total} lbs.`);
       expect(shown).toMatch(/Wagon tipped in .*: −\d+ rounds?\. Total/);
       await expectAgreement();
-      return;
+    } finally {
+      vi.restoreAllMocks();
     }
-    throw new Error("no crossing went wrong in 40 tries");
   }, 60000);
 
   it("T-ledger-trade: a fort's goods show what they add, cost what they say, and are bought by key", async () => {
@@ -169,6 +168,41 @@ describe("ledger", () => {
     await press("p");
     await engine("e.pauseAdvance();");
   }, 20000);
+
+  it("T-ledger-one-at-a-time: a second action while one is loading neither undoes nor doubles it", async () => {
+    const fort = historical.landmarks.find((l) => /Kearn/.test(l.name))!;
+    await trail((s) => { s.simulation.visited_landmarks = [fort.id]; });
+    await h.page.evaluate((l) => { const e = window.engine as any; e.currentLandmark = l; e.transition("LANDMARK", l); }, fort as never);
+    await waitScene("landmark");
+    let release = live.hold();
+    for (const key of ["1", "1", "h", "4"]) await press(key);
+    expect(await h.page.evaluate(() => window.engine.state)).toBe("LANDMARK");
+    release();
+    await h.page.waitForFunction(() => (window.engine as any).ledger.length > 0);
+    expect((await entries()).filter((e) => e.item === "food").map((e) => e.delta)).toEqual([-15]);
+    await expectAgreement();
+
+    // Camp, then resume before its answer: the next day must start from it.
+    await press("4");
+    await waitScene("travel");
+    await h.page.evaluate(() => window.engine.setTravelSpeed(2));
+    await press("p");
+    release = live.hold();
+    await engine(`e.makeCamp();`);
+    await press("p");
+    await h.page.waitForTimeout(2300);
+    release();
+    await h.page.waitForFunction(() => (window.engine as any).ledger.some((e: Entry) => e.cause === "Day of rest" || e.cause === "Trail rations"));
+    await h.page.waitForFunction(() => window.engine.milesTraveled > 20, null, { timeout: 6000 });
+    await expectAgreement();
+    await engine("e.pauseAdvance();");
+  }, 30000);
+
+  it("T-ledger-namesakes: two people with one name keep separate records", async () => {
+    await trail((s) => { s.party.members[1].name = "Ann"; s.party.members[0].disease = { id: "cholera", days_sick: 1, stage: "active", medicine_used_today: false }; });
+    await engine(`await e.makeCamp();`);
+    await expectAgreement();
+  });
 
   it("T-ledger-gap: a change the server did not explain is written down as exactly that", async () => {
     await trail();

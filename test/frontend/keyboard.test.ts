@@ -130,6 +130,24 @@ describe("keyboard on every screen", () => {
     expect(await state()).toBe("TRAVEL");
   });
 
+  it("T-key-names: Enter on Back or Surprise me presses that button, whatever is typed", async () => {
+    await h.page.evaluate(() => { window.engine.restart(); window.engine.transition("NAMES"); });
+    await waitScene("names");
+    expect(await h.page.evaluate(() => document.activeElement?.id)).toBe("name-input");
+    await h.page.keyboard.type("Ezra");
+    await h.page.focus("#name-back");
+    await settle();
+    await press("Enter");
+    expect(await state()).toBe("PROFESSION");
+    await h.page.evaluate(() => window.engine.transition("NAMES"));
+    await waitScene("names");
+    await h.page.focus("#name-random");
+    await settle();
+    await press("Enter");
+    expect(await state()).toBe("TONE");
+    await h.page.evaluate(() => window.engine.transition("TRAVEL"));
+  });
+
   it("T-key-river: a key acts once and does not carry onto the next screen", async () => {
     await waitScene("travel");
     await h.seedEngine({ profession: "farmer" });

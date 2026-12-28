@@ -316,6 +316,8 @@ class GameEngine {
     this.paused = false;
     this._timers = new Set();
     this._heldAnswers = [];
+    this._busy = null;
+    this._run = 0;
     this.activeChallenge = null;
     this.dailyMode = false;
     this.dailyPractice = false;
@@ -596,14 +598,30 @@ class GameEngine {
 
   // ── API Helpers ──────────────────────────────
 
+  // Every action sends the state it starts from and gets the next one back, so
+  // two at once would undo each other. While one is out, others do nothing.
+  // Travel days have their own flag, _advancing.
+  async _oneAtATime(act) {
+    if (this._busy || this._advancing) return undefined;
+    const mine = this._busy = {};
+    try {
+      return await act();
+    } finally {
+      if (this._busy === mine) this._busy = null;
+    }
+  }
+
   // While the game is paused, server answers (and errors) wait here, so nothing
   // the player sees changes until they resume. whilePaused is for the actions
   // offered on the pause menu itself.
+  // An answer to a run the player has since abandoned never arrives.
   async api(endpoint, body, { whilePaused = false } = {}) {
+    const run = this._run;
     try {
       return await this._request(endpoint, body);
     } finally {
       while (this.paused && !whilePaused) await new Promise((go) => this._heldAnswers.push(go));
+      if (run !== this._run) await new Promise(() => {});
     }
   }
 
@@ -655,15 +673,16 @@ class GameEngine {
       const running = { ...was };
       for (const entry of res.ledger || []) {
         this.ledger.push(entry);
-        running[entry.member ? `health:${entry.member}` : entry.item] = entry.total;
+        running[entry.item === 'health' ? `health:${entry.person}` : entry.item] += entry.delta;
       }
       // An older server sends no entries; then all we know is what was asked for.
       const why = res.ledger ? 'Unexplained change' : cause;
       for (const [key, total] of Object.entries(this._totals())) {
         const delta = LEDGER_ROUND(total - (running[key] ?? total));
         if (Math.abs(delta) < 0.05) continue;
-        const [item, member] = key.split(/:(.*)/s);
-        this.ledger.push({ date: this.currentDate, cause: why, item, ...(member ? { member } : {}), delta, total: LEDGER_ROUND(total) });
+        const [item, person] = key.split(':');
+        const who = person ? { person: Number(person), member: this.party.members[person].name } : {};
+        this.ledger.push({ date: this.currentDate, cause: why, item, ...who, delta, total: LEDGER_ROUND(total) });
         if (res.ledger) console.warn('ledger_mismatch', key, delta);
       }
     }
@@ -673,7 +692,7 @@ class GameEngine {
   _totals() {
     const out = {};
     for (const key of DELTA_KEYS) out[key] = this.supplies?.[key] ?? 0;
-    for (const m of (this.party?.members || [])) out[`health:${m.name}`] = m.health;
+    (this.party?.members || []).forEach((m, i) => { out[`health:${i}`] = m.health; });
     return out;
   }
 
@@ -792,7 +811,11 @@ class GameEngine {
     this.transition('TONE');
   }
 
-  async selectTone(tier) {
+  selectTone(tier) {
+    return this._oneAtATime(() => this._selectTone(tier));
+  }
+
+  async _selectTone(tier) {
     this.emit('loading', true);
     try {
       const body = {
@@ -823,7 +846,11 @@ class GameEngine {
     }
   }
 
-  async purchaseSupplies(purchases) {
+  purchaseSupplies(purchases) {
+    return this._oneAtATime(() => this._purchaseSupplies(purchases));
+  }
+
+  async _purchaseSupplies(purchases) {
     this.emit('loading', true);
     try {
       const res = await this.api('/api/store', {
@@ -831,6 +858,7 @@ class GameEngine {
         purchases,
       });
       this._accept(res, 'Bought at the general store');
+      this._ledgerShown = this.ledger.length; // the player has just added this up
       this._saveRun();
       this.emit('loading', false);
       this.transition('TRAVEL');
@@ -842,6 +870,8 @@ class GameEngine {
 
   async advance() {
     if (this.paused || this._advancePaused || this._advancing) return;
+    // Camp was asked for on the pause menu and is still on its way.
+    if (this._busy) { this.queueAdvance(); return; }
     // Invariant 3.4: the server rejects /api/advance while an event is
     // unresolved. With a dwell timer in the loop there is now a window where a
     // queued advance could outlive an unresolved event — never fire it. If the
@@ -865,8 +895,9 @@ class GameEngine {
 
       const res = await this.api('/api/advance', body);
       this._accept(res, 'On the trail');
-      this.pendingPace = null;
-      this.pendingRations = null;
+      // Unless the player changed them again while this day was loading.
+      if (this.pendingPace === body.pace) this.pendingPace = null;
+      if (this.pendingRations === body.rations) this.pendingRations = null;
 
       // Phase 2 share stub: terminal advances (arrival/wipe) carry a
       // server-issued share object {url, score, challenge_id} for the /r/<id>
@@ -1055,7 +1086,11 @@ class GameEngine {
     if (this.state === 'EVENT' || this.state === 'RIVER') this.transition('TRAVEL');
   }
 
-  async makeChoice(choiceIndex) {
+  makeChoice(choiceIndex) {
+    return this._oneAtATime(() => this._makeChoice(choiceIndex));
+  }
+
+  async _makeChoice(choiceIndex) {
     // Nothing pending means the caller is asking to leave the result beat,
     // mirroring resolveRiver's no-crossing branch.
     if (!this.currentEvent) { this.continueFromResult(); return; }
@@ -1205,7 +1240,11 @@ class GameEngine {
     } catch (_) {}
   }
 
-  async resolveRiver(choice) {
+  resolveRiver(choice) {
+    return this._oneAtATime(() => this._resolveRiver(choice));
+  }
+
+  async _resolveRiver(choice) {
     if (!this.currentRiver) {
       this.transition('TRAVEL');
       return;
@@ -1238,7 +1277,11 @@ class GameEngine {
     }
   }
 
-  async resolveLandmark(action, tradeItems) {
+  resolveLandmark(action, tradeItems) {
+    return this._oneAtATime(() => this._resolveLandmark(action, tradeItems));
+  }
+
+  async _resolveLandmark(action, tradeItems) {
     if (action === 'continue') {
       this.currentLandmark = null;
       this.transition('TRAVEL');
@@ -1322,7 +1365,7 @@ class GameEngine {
     if (this.state !== 'TRAVEL') return;
     // The day being loaded decides the next screen and would replace the hunt.
     // Keep the request until the wagon is next on the trail.
-    if (this._advancing) {
+    if (this._advancing || this._busy) {
       this._pendingHuntOnTravel = true;
       return;
     }
@@ -1335,6 +1378,7 @@ class GameEngine {
   // Return to TRAVEL and let the travel scene honor this flag on mount (before
   // its auto-advance), then hunt. Pure scene-routing, not simulation logic.
   requestHuntFromLandmark() {
+    if (this._busy) return;
     this._pendingHuntOnTravel = true;
     this.currentLandmark = null;
     this.transition('TRAVEL');
@@ -1346,7 +1390,11 @@ class GameEngine {
     return true;
   }
 
-  async submitHunt(ammoSpent) {
+  submitHunt(ammoSpent) {
+    return this._oneAtATime(() => this._submitHunt(ammoSpent));
+  }
+
+  async _submitHunt(ammoSpent) {
     this.emit('loading', true);
     try {
       const res = await this.api('/api/hunt', {
@@ -1372,7 +1420,11 @@ class GameEngine {
   async makeCamp() {
     // The day being loaded was asked for from the state before camp. Its answer
     // would overwrite the camp day.
-    if (this._advancing) throw new Error('day_in_progress');
+    if (this._advancing || this._busy) throw new Error('day_in_progress');
+    return this._oneAtATime(() => this._makeCamp());
+  }
+
+  async _makeCamp() {
     this.emit('loading', true);
     try {
       const res = await this.api('/api/camp', {
@@ -1458,7 +1510,11 @@ class GameEngine {
   }
 
   restart() {
+    this._run++;
+    this._busy = null;
+    this._advancing = false;
     this.setPaused(false);
+    this.emit('loading', false);
     for (const t of [...this._timers]) t.cancel();
     this.signedState = null;
     this.resetLedger();

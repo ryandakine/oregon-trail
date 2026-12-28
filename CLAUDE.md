@@ -15,7 +15,7 @@
 
 1. Read this file, then the plan file matching the task: `PLAN.md` (original architecture, 59-decision audit trail), `THREEJS_REBUILD_PLAN.md` (3D layer), `DIFFICULTY_SYSTEM_PLAN.md`, `RATE_LIMIT_SPEND_CAP_PLAN.md`, `BITTER_PATH_PLAN.md`/`BITTER_PATH_C3_PLAN.md` — `ls *.md` for the current set, it grows.
 2. `git status && git log --oneline -5`.
-3. `npx vitest run` — confirm green before and after (680 passed / 1 skipped across 48 files: 18 worker suites, 30 frontend suites mixing vitest and Playwright scene smokes).
+3. `npx vitest run` — confirm green before and after (716 passed / 1 skipped across 52 files: 19 worker suites, 33 frontend suites mixing vitest and Playwright scene smokes).
 4. State your understanding of the task before editing anything. Ask when uncertain — every time, not just when stuck. Prefer the smallest change that works; open a separate task before refactoring anything not asked for.
 
 **The things that matter most:**
@@ -62,14 +62,16 @@ Base stack — Cloudflare Worker + Pages, Kaplay 2D vanilla-JS frontend, `claude
 - Types: `worker/src/types.ts` (501 lines) — single source of truth for `GameState`.
 - Game logic: `worker/src/state.ts` (mutation helpers, `pending_effects` queue, store prices), `worker/src/simulation.ts` (`advanceDays()`, server-side only).
 - AI: `worker/src/anthropic.ts` (`callAnthropic()`, `parseEventResponse()`, `FALLBACK_EVENTS`), `prompt-assembly.ts`/`prompt-templates.ts` (prompt builder + per-tier system prompts, incl. `buildBitterPathSituationalHint()`), `context-loader.ts` (lookups into `historical-context.json`).
+- Ledger: `worker/src/ledger.ts`. Any step that changes supplies or health must call `ledger.note(state, cause)`; entries are returned beside the signed state, never in it. `engine._accept()` is the only place the client takes a new state, and it records any change the entries miss as "Unexplained change".
 - Anti-cheat: `worker/src/hmac.ts` (`signState()`, `verifyState()`, `deepCanonicalize()`).
 - Money/rate-limits: `worker/src/paid-guard.ts`. Scoring: `worker/src/scoring.ts`. Share links: `worker/src/share-stub.ts`.
-- `worker/tests/` — 18 vitest suites (one per module above, plus `handleCamp`, `handlers`, `paid-guard-integration`, `palette`, `delayed-effects`).
+- `worker/tests/` — 19 vitest suites (one per module above, plus `handleCamp`, `handlers`, `paid-guard-integration`, `palette`, `delayed-effects`).
 - Frontend entry: `public/index.html` (shell + import map), `public/engine.js` (`GameEngine` — hardcodes prod worker URL, override to `http://localhost:8787` for local dev), `public/main.js` (Kaplay init, scene registration, CDN fallback, 3D init gate).
 - 2D primitives: `public/lib/draw.mjs` (canonical renderer since the 2026-06-11 graphics pass — don't port from `mockups/primitive-mockup.html`, which lags), plus `hud.mjs`, `tone.mjs`, `palette.mjs`.
 - 3D layer: `public/three/` (17 modules: terrain/sky/water/fauna/grass/camp/landmarks/scenery/scenery-textures/textures/markers/vfx/models/hero-models/active/bootstrap/fps-gate), `public/vendor/three/` (vendored, no npm install), `public/render-mode.mjs` (which renderer a page load gets, see Orientation §5), `public/assets/models/` (wagon, ox, pioneer .glb files; sources in `scripts/blender/`).
+- Input: `public/lib/input.mjs` owns the keyboard. Scenes call `openKeys(k)`, dialogs `openDialog(k)`; never use `k.onKeyPress` (it goes deaf when the canvas loses focus). Pause is `engine.setPaused()`; scene timers use `engine.after()` so they stop with it.
 - Scenes: `public/scenes/` — 17 files, one per scene, each exports `register(k, engine)`.
-- `test/frontend/` — 27 suites (vitest + Playwright): scene smokes, three-adapter, render-mode, fps-gate, share/camp flows, and the 3D suites (`three-*.test.ts`, `sw-3d-files`).
+- `test/frontend/` — 33 suites (vitest + Playwright): scene smokes, three-adapter, render-mode, fps-gate, share/camp flows, and the 3D suites (`three-*.test.ts`, `sw-3d-files`).
 - Deploy: `scripts/deploy-pages.sh`, `scripts/deploy-smoke.mjs`. `wrangler.toml` — `main = worker/src/index.ts`, ratelimits, cron canary, share routes.
 
 **Rules of the road:**
@@ -172,9 +174,11 @@ System prompts per tier in `prompt-templates.ts`; user prompt assembled in `prom
 - **Secrets:** `HMAC_SECRET`, `ANTHROPIC_API_KEY`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` via `wrangler secret put` — never in code, never a committed `.dev.vars` (gitignored).
 - **Deploy:** `bun run deploy` — worker tests → `wrangler deploy` → `scripts/deploy-pages.sh` (push to a CF Pages preview branch → `scripts/deploy-smoke.mjs` force-renders river/hunting/bitter_path-CW/landmark against the preview, refuses promotion on any scene throw → promote `--branch=master`, i.e. trail.osi-cyber.com, only on clean smoke). Added 2026-04-18 after two P0 scene-render bugs (`ford_difficulty.toUpperCase()`, styled-text `[N]` labels) shipped via a zero-pre-check `wrangler pages deploy`.
   - Worker only: `bun run deploy:worker`. Pages only: `bun run deploy:pages`. Smoke only (no deploy): `bun run deploy:smoke`.
+  - Which build is live: `/version.json`, also on the title screen (stamped by `deploy-pages.sh`, `dev` locally).
+  - Phone frame rate: open the site with `?phonetest`.
   - Health check: `curl -sf https://trail.osi-cyber.com` returns 200.
   - No CI, no git-provider auto-deploy — manual, run from repo root.
-- **Tests:** `npx vitest run` (or `bun run test`) — must be green (680 passed / 1 skipped) before committing.
+- **Tests:** `npx vitest run` (or `bun run test`) — must be green (716 passed / 1 skipped) before committing.
 - **Local dev:** `npx wrangler dev` (worker on :8787) + `npx serve public`. Override `engine.js`'s hardcoded prod URL to `http://localhost:8787` manually.
 - **CORS:** `ALLOWED_ORIGIN` env var is read but unset in `wrangler.toml` → defaults to `*`. Set explicitly if origin restriction is needed.
 - **Active branch:** `kaplay-rebuild`. `master` still holds the old ASCII terminal UI and is the Pages `production_branch`.

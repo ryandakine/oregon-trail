@@ -543,6 +543,7 @@ export default function register(k, engine) {
       if (tone === "high" && worst > 0) horrorFx?.stinger(worst === 2 ? 1 : 0.5);
       if (tone === "high") horrorFx?.setDread(computeDread());
     });
+    engineOn("ledgerChanged", () => updateHud(k, engine, hudState));
     engineOn("error", ({ message }) => {
       // Forced renders (visual QA, smoke tests) have no game state; never
       // paint an error string onto the canvas in that case.
@@ -846,7 +847,7 @@ export default function register(k, engine) {
             const summary = await engine.makeCamp();
             updateHud(k, engine, hudState);
             statsText.text = buildStatsLines().join("\n");
-            showCampMsg(campSummaryText(summary));
+            if (paused) showCampMsg(campSummaryText(summary));
           } catch (e) {
             const code = e?.message || "unknown";
             const friendly = code.includes("resolve_pending_event")
@@ -856,7 +857,7 @@ export default function register(k, engine) {
               : code.includes("wrong_phase")
                 ? "You can only make camp while on the trail."
                 : "Camp failed: " + code;
-            showCampMsg(friendly);
+            if (paused) showCampMsg(friendly);
           } finally {
             campBusy = false;
           }

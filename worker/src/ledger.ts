@@ -4,14 +4,15 @@ const SUPPLIES: (keyof Supplies)[] = [
   "food", "money", "ammo", "spare_parts", "medicine", "clothing", "oxen",
 ];
 
-type Totals = { item: LedgerItem; member?: string; total: number }[];
+type Totals = { item: LedgerItem; member?: string; person?: number; total: number }[];
 
 function totals(state: GameState): Totals {
   return [
     ...SUPPLIES.map((item) => ({ item, total: state.supplies[item] })),
-    ...state.party.members.map((m) => ({
+    ...state.party.members.map((m, person) => ({
       item: "health" as const,
       member: m.name,
+      person,
       total: m.health,
     })),
   ];

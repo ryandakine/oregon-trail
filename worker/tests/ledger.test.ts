@@ -169,6 +169,13 @@ describe("resource ledger", () => {
     }
   });
 
+  it("goods are sold whole", async () => {
+    const fort = historical.landmarks.find((l: any) => /Kearn/.test(l.name));
+    const at = await onTrail((s) => { s.simulation.visited_landmarks.push(fort.id); });
+    await expect(post("/api/landmark", { signed_state: at, landmark_id: fort.id, action: "trade", trade_items: [{ item: "Flour (100 lb)", quantity: 0.01 }] }))
+      .rejects.toThrow(/invalid_trade_item/);
+  });
+
   it("the ledger never enters the signed state", async () => {
     const hunt = await post("/api/hunt", { signed_state: await onTrail(), ammo_spent: 5 });
     expect(hunt.signed_state.state).not.toHaveProperty("ledger");

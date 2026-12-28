@@ -253,6 +253,10 @@ export function installInput(k, theEngine) {
   engine = theEngine;
   canvas = k.canvas;
   window.addEventListener("keydown", onKeyDown, { capture: true });
+  // Firefox clicks a focused button on Space's keyup, on top of the click above.
+  window.addEventListener("keyup", (e) => {
+    if (e.key === " " && !isTextField(e.target) && !e.target?.closest?.("#phone-test")) e.preventDefault();
+  }, { capture: true });
   // Touch players get no ring until they press a key.
   window.addEventListener("pointerdown", (e) => setRing(e.pointerType !== "touch"), { capture: true });
   // A click on empty space, or on a button that then went away, leaves nothing
