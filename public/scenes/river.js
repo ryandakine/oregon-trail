@@ -2,11 +2,13 @@ import * as draw from "../lib/draw.mjs";
 import { PALETTE, mixColor, segmentColor } from "../lib/draw.mjs";
 import { segmentForMiles, segmentBlend } from "../lib/segments.mjs";
 import { createJuice, MOTION_OK } from "../lib/juice.mjs";
+import { openKeys } from "../lib/input.mjs";
 import { isAssetReady } from "../lib/assets.mjs";
 import { threeActive, yieldSceneryTo3D, backingFor3D } from "../three/active.mjs";
 
 export default function register(k, engine) {
   k.scene("river", (data) => {
+    const keys = openKeys(k, { pausable: true });
     const W = 640;
     const H = 480;
     const juice = createJuice(k);
@@ -341,6 +343,7 @@ export default function register(k, engine) {
 
     let selected = false;
 
+    const menu = [];
     buttons.forEach((btn, i) => {
       const bx = startX + i * (btnW + btnGap);
 
@@ -380,11 +383,10 @@ export default function register(k, engine) {
         "riverChoice",
       ]);
 
-      k.onKeyPress(btn.key, choose);
-      if (btn.choice === "ferry") {
-        k.onKeyPress("4", choose);
-      }
+      keys.on(btn.choice === "ferry" ? ["3", "4"] : btn.key, choose);
+      menu.push({ x: bx, y: btnY, w: btnW, h: btnH, act: choose, off: () => btn.choice === "ferry" && (ferryUnaffordable || ferryUnavailable) });
     });
+    keys.menu(menu);
 
     // Crossing description panel
     const panelY = 110;
@@ -464,9 +466,8 @@ export default function register(k, engine) {
       ]);
       const goOn = () => engine.continueFromResult();
       cont.onClick(goOn);
-      k.onKeyPress("space", goOn);
-      k.onKeyPress("enter", goOn);
-      k.onKeyPress("c", goOn);
+      keys.on("c", goOn);
+      keys.menu([{ x: contX, y: btnY, w: contW, h: contH, act: goOn }]);
     };
     engine.on('riverResolved', onResolved);
 

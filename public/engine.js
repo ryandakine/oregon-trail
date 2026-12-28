@@ -300,6 +300,11 @@ class GameEngine {
     this._advancePaused = false;
     this._advanceTimer = null;
     this._resultBeat = null;
+    // The player's pause. _advancePaused above is the narrower "no new travel
+    // day": hunting sets it too.
+    this.paused = false;
+    this._timers = new Set();
+    this._heldAnswers = [];
     this.activeChallenge = null;
     this.dailyMode = false;
     this.dailyPractice = false;
@@ -578,7 +583,18 @@ class GameEngine {
 
   // ── API Helpers ──────────────────────────────
 
-  async api(endpoint, body) {
+  // While the game is paused, server answers (and errors) wait here, so nothing
+  // the player sees changes until they resume. whilePaused is for the actions
+  // offered on the pause menu itself.
+  async api(endpoint, body, { whilePaused = false } = {}) {
+    try {
+      return await this._request(endpoint, body);
+    } finally {
+      while (this.paused && !whilePaused) await new Promise((go) => this._heldAnswers.push(go));
+    }
+  }
+
+  async _request(endpoint, body) {
     const headers = { 'Content-Type': 'application/json' };
     let storedProvider = null;
     try {
@@ -734,7 +750,7 @@ class GameEngine {
   }
 
   async advance() {
-    if (this._advancePaused || this._advancing) return;
+    if (this.paused || this._advancePaused || this._advancing) return;
     // Invariant 3.4: the server rejects /api/advance while an event is
     // unresolved. With a dwell timer in the loop there is now a window where a
     // queued advance could outlive an unresolved event — never fire it. If the
@@ -859,7 +875,7 @@ class GameEngine {
   // so the wagon is always visibly rolling for a beat before the next call.
   queueAdvance(delay = TRAVEL_DWELL_MS) {
     this.cancelQueuedAdvance();
-    if (this._advancePaused) return;
+    if (this.paused || this._advancePaused) return;
     const speed = normalizeTravelSpeed(this.travelSpeed);
     const scaledDelay = Math.max(0, Math.round(delay / speed));
     this._advanceTimer = setTimeout(() => {
@@ -931,13 +947,13 @@ class GameEngine {
   _holdResultBeat(done) {
     this.clearResultBeat();
     const beat = { release: () => { this.clearResultBeat(); done(); } };
-    beat.timer = setTimeout(beat.release, RESULT_BEAT_MAX_MS);
+    beat.timer = this.after(RESULT_BEAT_MAX_MS, beat.release);
     this._resultBeat = beat;
   }
 
   clearResultBeat() {
     if (!this._resultBeat) return;
-    clearTimeout(this._resultBeat.timer);
+    this._resultBeat.timer.cancel();
     this._resultBeat = null;
   }
 
@@ -1009,7 +1025,7 @@ class GameEngine {
       this._saveRun();
       this.emit('loading', false);
       this.emit('bitterPathResolved', { outcome, choiceIndex });
-      setTimeout(() => this.transition('TRAVEL'), 1500);
+      this.after(1500, () => this.transition('TRAVEL'));
     } catch (e) {
       this.emit('loading', false);
       if (this._isUnrecoverableBitterPathError(e.message)) {
@@ -1042,7 +1058,7 @@ class GameEngine {
       this._saveRun();
       this.emit('loading', false);
       this.emit('bitterPathResolved', { outcome: 'refused', choiceIndex: -1 });
-      setTimeout(() => this.transition('TRAVEL'), 1500);
+      this.after(1500, () => this.transition('TRAVEL'));
     } catch (e) {
       this.emit('loading', false);
       if (this._isUnrecoverableBitterPathError(e.message)) {
@@ -1256,11 +1272,14 @@ class GameEngine {
   // Errors (resolve_pending_event, wrong_phase, HMAC failures) RE-THROW to
   // the caller — the scene owns the toast; never swallow silently.
   async makeCamp() {
+    // The day being loaded was asked for from the state before camp. Its answer
+    // would overwrite the camp day.
+    if (this._advancing) throw new Error('day_in_progress');
     this.emit('loading', true);
     try {
       const res = await this.api('/api/camp', {
         signed_state: this.signedState,
-      });
+      }, { whilePaused: true });
       this.signedState = res.signed_state;
       this._saveRun();
       this.emit('loading', false);
@@ -1309,7 +1328,40 @@ class GameEngine {
     this.emit('advancePaused', { paused: false });
   }
 
+  // ── Pause ───────────────────────────────────
+  // P, Escape and the on-screen button all land here.
+
+  togglePause() {
+    this.setPaused(!this.paused);
+  }
+
+  setPaused(paused) {
+    if (this.paused === paused) return;
+    this.paused = paused;
+    for (const t of this._timers) paused ? t.hold() : t.run();
+    this.emit('pauseChanged', { paused });
+    if (!paused) this._heldAnswers.splice(0).forEach((go) => go());
+  }
+
+  // setTimeout that stands still while the game is paused.
+  after(ms, fn) {
+    let id = null, left = ms, startedAt = 0;
+    const timer = {
+      run: () => {
+        startedAt = Date.now();
+        id = setTimeout(() => { this._timers.delete(timer); fn(); }, left);
+      },
+      hold: () => { clearTimeout(id); left = Math.max(0, left - (Date.now() - startedAt)); },
+      cancel: () => { clearTimeout(id); this._timers.delete(timer); },
+    };
+    this._timers.add(timer);
+    if (!this.paused) timer.run();
+    return timer;
+  }
+
   restart() {
+    this.setPaused(false);
+    for (const t of [...this._timers]) t.cancel();
     this.signedState = null;
     this.shareInfo = null;
     this.currentEvent = null;

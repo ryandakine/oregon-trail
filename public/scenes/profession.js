@@ -1,5 +1,8 @@
+import { openKeys } from "../lib/input.mjs";
+
 export default function register(k, engine) {
   k.scene("profession", (data) => {
+    const keys = openKeys(k);
     // Dim prairie background
     k.add([k.rect(640, 480), k.pos(0, 0), k.color(20, 20, 30), k.opacity(0.9)]);
     // Prairie horizon lines
@@ -52,13 +55,12 @@ export default function register(k, engine) {
         `).join('')}
       </div>
       <p class="overlay-text" style="margin-top:1rem;font-size:0.85em;opacity:0.6;">
-        Press 1, 2, or 3 to choose.
+        Press 1, 2, or 3, or use the arrow keys and Enter.
       </p>
     `;
 
     function choose(prof) {
       overlay.classList.remove('active');
-      document.removeEventListener('keydown', onKey);
       engine.selectProfession(prof);
     }
 
@@ -66,12 +68,7 @@ export default function register(k, engine) {
       btn.addEventListener('click', () => choose(btn.dataset.prof));
     });
 
-    function onKey(e) {
-      if (e.key === '1') choose('farmer');
-      else if (e.key === '2') choose('carpenter');
-      else if (e.key === '3') choose('banker');
-    }
-    document.addEventListener('keydown', onKey);
-    k.onSceneLeave(() => document.removeEventListener('keydown', onKey));
+    professions.forEach((p, i) => keys.on(String(i + 1), () => choose(p.key)));
+    keys.list(content);
   });
 }

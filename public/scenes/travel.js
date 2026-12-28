@@ -4,6 +4,7 @@ import { segmentBlend, segmentForMiles } from "../lib/segments.mjs";
 import { addTopHud, addBottomHud, addActionPill, updateHud, attachResizeRebuild, attachStatCorruption, attachZenFade } from "../lib/hud.mjs";
 import { applyToneOverlay } from "../lib/tone.mjs";
 import { createJuice } from "../lib/juice.mjs";
+import { openKeys, openDialog } from "../lib/input.mjs";
 import { createHorrorFx } from "../lib/horror-fx.mjs";
 import { threeActive, yieldSceneryTo3D } from "../three/active.mjs";
 
@@ -28,6 +29,7 @@ const DRESSING = {
 export default function register(k, engine) {
   k.scene("travel", () => {
     let paused = false;
+    const keys = openKeys(k, { pausable: true, ownPause: true });
     const params = new URLSearchParams(window.location.search);
     // The paintings are the 2D backup's backdrop, asked at every entry: 3D can
     // give up mid-run. While 3D is still loading, the drawn scenery covers.
@@ -41,11 +43,11 @@ export default function register(k, engine) {
     let detachResize = null;
     let detachCorruption = null;
     let detachZenFade = null;
-    let detachMuteKeySync = null;
-    let journalOpen = false;
+    let journalDialog = null;
     function closeJournal() {
-      if (!journalOpen) return;
-      journalOpen = false;
+      if (!journalDialog) return;
+      journalDialog.close();
+      journalDialog = null;
       const overlay = document.getElementById("html-overlay");
       const content = document.getElementById("overlay-content");
       if (overlay) overlay.classList.remove("active");
@@ -78,7 +80,6 @@ export default function register(k, engine) {
       detachResize?.();
       detachCorruption?.();
       detachZenFade?.();
-      detachMuteKeySync?.();
       window.audio?.setWeather("none", 0);
       closeJournal();
       // A dwell queued by this scene must not outlive it — every route back to
@@ -554,6 +555,7 @@ export default function register(k, engine) {
     // stacked cleanly above it — all clear of the floating text column
     // (x=120..520) and bottom party panel (y=440..480).
     const goHunt = () => {
+      if (paused) return;
       if (engine._pendingHuntOnTravel) return; // already waiting for this day to load
       engine.track('hunt_started');
       engine.startHunt();
@@ -565,7 +567,7 @@ export default function register(k, engine) {
       onClick: goHunt,
       z: 60,
     });
-    k.onKeyPress("h", goHunt);
+    keys.on("h", goHunt);
 
     const soundLabelFor = () => (window.audio?.isMuted?.() ? "(M) Muted" : "(M) Sound");
     const soundPill = addActionPill(k, {
@@ -574,18 +576,13 @@ export default function register(k, engine) {
       onClick: () => {
         window.__zenHud?.notifyActivity?.();
         window.audio?.toggleMute();
-        soundPill.labelText.text = soundLabelFor();
       },
       z: 60,
     });
-    const onMuteKeySync = (e) => {
-      if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
-      if (e.key === "m" || e.key === "M") {
-        queueMicrotask(() => { soundPill.labelText.text = soundLabelFor(); });
-      }
-    };
-    window.addEventListener("keydown", onMuteKeySync);
-    detachMuteKeySync = () => window.removeEventListener("keydown", onMuteKeySync);
+    k.onUpdate(() => {
+      const label = soundLabelFor();
+      if (soundPill.labelText.text !== label) soundPill.labelText.text = label;
+    });
 
     function openJournal() {
       const overlay = document.getElementById("html-overlay");
@@ -634,8 +631,9 @@ export default function register(k, engine) {
       closeBtn.addEventListener("click", closeJournal);
       content.appendChild(closeBtn);
 
-      journalOpen = true;
       overlay.classList.add("active");
+      journalDialog = openDialog(k, { onClose: closeJournal });
+      journalDialog.list(content);
     }
 
     // Pace and rations used to live only inside Pause. A player who never
@@ -688,9 +686,18 @@ export default function register(k, engine) {
 
     // ── Pause ──
     let pauseOverlay = null;
-    function togglePause() {
+    let pauseDialog = null;
+    // Pace, rations, journal, speed, camp and resume, in reading order.
+    const pauseMenu = [];
+    const resume = () => engine.setPaused(false);
+    engineOn("pauseChanged", (e) => showPaused(e.paused));
+    function showPaused(nowPaused) {
       window.__zenHud?.notifyActivity?.();
-      paused = !paused;
+      if (paused === nowPaused) return;
+      paused = nowPaused;
+      pausePill.labelText.text = paused ? "(P) Resume" : "(P) Pause";
+      pausePill.bg.z = paused ? 102 : 60;
+      pausePill.labelText.z = paused ? 103 : 62;
       window.audio?.setMoving(!paused);
       for (const p of pioneers) p.walking = !paused;
       for (const o of oxen) o.walking = !paused;
@@ -725,10 +732,12 @@ export default function register(k, engine) {
             k.rect(28, 24, { radius: 4 }), k.pos(290, rowY - 12), k.color(46, 139, 87), k.opacity(0.9), k.area(), k.z(102), "pauseTag",
           ]);
           k.add([k.text(">", { size: 16 }), k.pos(304, rowY), k.anchor("center"), k.color(255, 255, 255), k.z(103), "pauseTag"]);
-          btn.onClick(() => { onCycle(); valText.text = prettyLever(getCur()); });
-          return btn;
+          const cycle = () => { onCycle(); valText.text = prettyLever(getCur()); };
+          btn.onClick(cycle);
+          pauseMenu.push({ x: 290, y: rowY - 12, w: 28, h: 24, act: cycle });
         };
 
+        pauseMenu.length = 0;
         makeCycle("Pace:", currentPace, cyclePace, 278);
         makeCycle("Rations:", currentRations, cycleRations, 308);
 
@@ -771,13 +780,18 @@ export default function register(k, engine) {
           k.z(103),
           "pauseTag",
         ]);
-        speedBtn.onClick(() => {
+        const cycleSpeed = () => {
           const nextSpeed = curSpeed === 2 ? 1 : 2;
           curSpeed = nextSpeed;
           engine.setTravelSpeed?.(nextSpeed);
           if (typeof engine.travelSpeed === "number") curSpeed = engine.travelSpeed;
           speedLabel.text = `Speed: ${curSpeed}x`;
-        });
+        };
+        speedBtn.onClick(cycleSpeed);
+        pauseMenu.push(
+          { x: 202, y: utilY, w: utilW, h: utilH, act: openJournal },
+          { x: 326, y: utilY, w: utilW, h: utilH, act: cycleSpeed },
+        );
 
         // ── Make Camp (PHASE2_BIG_BETS_PLAN Bet 3) ──
         // One rest day via POST /api/camp: real per-day attrition + rest
@@ -834,6 +848,8 @@ export default function register(k, engine) {
             const code = e?.message || "unknown";
             const friendly = code.includes("resolve_pending_event")
               ? "Resolve the pending event before making camp."
+              : code.includes("day_in_progress")
+                ? "Today's travel is already under way. Resume, then camp at the next stop."
               : code.includes("wrong_phase")
                 ? "You can only make camp while on the trail."
                 : "Camp failed: " + code;
@@ -847,9 +863,18 @@ export default function register(k, engine) {
         campBtn.onClick(() => { attemptCamp(); });
 
         k.add([k.text("(changes apply as you travel on)", { size: 10 }), k.pos(320, 410), k.anchor("center"), k.color(...draw.PALETTE.parchment), k.opacity(0.7), k.z(101), "pauseTag"]);
-        k.add([k.text("Press P or tap top-left to resume", { size: 12 }), k.pos(320, 428), k.anchor("center"), k.color(...draw.PALETTE.parchment), k.z(101), "pauseTag"]);
+        const resumeText = k.add([k.text("Press P or Escape, or tap here, to resume", { size: 12 }), k.pos(320, 428), k.anchor("center"), k.color(...draw.PALETTE.parchment), k.area(), k.z(101), "pauseTag"]);
+        resumeText.onClick(resume);
+        pauseMenu.push(
+          { x: 320 - campW / 2, y: campY, w: campW, h: campH, act: attemptCamp, off: () => campBtn.campDisabled },
+          { x: 160, y: 418, w: 320, h: 20, act: resume },
+        );
+        pauseDialog = openDialog(k, { onClose: resume });
+        pauseDialog.menu(pauseMenu, { index: pauseMenu.length - 1 });
       } else {
         closeJournal();
+        pauseDialog?.close();
+        pauseDialog = null;
         engine.resumeAdvance();
         k.destroyAll("pauseTag");
         pauseOverlay?.destroy();
@@ -862,14 +887,20 @@ export default function register(k, engine) {
         if (engine.state !== "HUNTING") engine.queueAdvance();
       }
     }
-    addActionPill(k, {
+    const pausePill = addActionPill(k, {
       x: 536, y: 404, w: 96, h: 26,
       label: "(P) Pause",
-      onClick: togglePause,
+      onClick: () => engine.togglePause(),
       z: 60,
     });
-    k.onKeyPress("p", togglePause);
-    k.onClick(() => { if (k.mousePos().x < 100 && k.mousePos().y < 60) togglePause(); });
+    k.onClick(() => { if (k.mousePos().x < 100 && k.mousePos().y < 60) engine.togglePause(); });
+    keys.menu([
+      { x: 536, y: 404, w: 96, h: 26, act: () => engine.togglePause() },
+      { x: 8, y: 404, w: 92, h: 26, act: goHunt },
+      { x: 536, y: 372, w: 96, h: 26, act: () => window.audio?.toggleMute() },
+      { x: 8, y: 62, w: 176, h: 26, act: cyclePace },
+      { x: 192, y: 62, w: 200, h: 26, act: cycleRations },
+    ]);
 
     // If a landmark requested a hunt, route straight to HUNTING instead of
     // auto-advancing (IMPROVEMENT_ROADMAP §1.3). startHunt() pauses advance +

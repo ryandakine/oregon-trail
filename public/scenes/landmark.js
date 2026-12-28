@@ -1,5 +1,6 @@
 import { addTopHud, addBottomHud } from "../lib/hud.mjs";
 import { createJuice } from "../lib/juice.mjs";
+import { openKeys, openDialog } from "../lib/input.mjs";
 import { drawSky, drawGround, drawMountains, drawHills, PALETTE, drawGlow, segmentColor } from "../lib/draw.mjs";
 import { segmentForMiles } from "../lib/segments.mjs";
 import { isAssetReady } from "../lib/assets.mjs";
@@ -7,6 +8,7 @@ import { threeActive, yieldSceneryTo3D, backingFor3D } from "../three/active.mjs
 
 export default function register(k, engine) {
   k.scene("landmark", (data) => {
+    const keys = openKeys(k, { pausable: true });
     // Arrival at a named landmark is a "big moment" beat — the one place the
     // camera zoom-punch is reserved for (research § B3 restraint rules).
     createJuice(k).zoomPunch();
@@ -166,6 +168,7 @@ export default function register(k, engine) {
 
     let acted = false;
     const btnObjs = [];
+    const menu = [];
 
     actions.forEach((btn, i) => {
       const bx = startX + i * (btnW + btnGap);
@@ -183,11 +186,11 @@ export default function register(k, engine) {
           return;
         }
         if (btn.action === "trade") {
-          showTradeOverlay(landmark, engine);
+          showTradeOverlay(k, landmark, engine);
           return;
         }
         if (btn.action === "talk") {
-          showTalkOverlay(landmark, engine);
+          showTalkOverlay(k, landmark);
           return;
         }
         if (btn.action === "hunt") {
@@ -213,8 +216,10 @@ export default function register(k, engine) {
       ]);
       btnObjs.push({ bg, txt });
 
-      k.onKeyPress(btn.key, choose);
+      keys.on(btn.key, choose);
+      menu.push({ x: bx, y: btnY, w: btnW, h: btnH, act: choose });
     });
+    keys.menu(menu);
 
     // Error recovery
     const onError = ({ message }) => {
@@ -235,6 +240,18 @@ function escHtml(str) {
   return d.innerHTML;
 }
 
+// The landmark's own keys rest while its trade or talk panel is open.
+function openOverlayDialog(k, overlay, content, closeBtn) {
+  const close = () => {
+    overlay.classList.remove('active');
+    dialog.close();
+  };
+  const dialog = openDialog(k, { onClose: close });
+  closeBtn.addEventListener('click', close);
+  dialog.list(content);
+  return dialog;
+}
+
 const NPC_DIALOGUE = [
   "Watch out for cholera at the river crossings. Boil your water.",
   "I heard the Platte River is running high this season.",
@@ -248,7 +265,7 @@ const NPC_DIALOGUE = [
   "Weather's been unpredictable this year. Pack extra clothing.",
 ];
 
-function showTradeOverlay(landmark, engine) {
+function showTradeOverlay(k, landmark, engine) {
   const overlay = document.getElementById('html-overlay');
   const content = overlay.querySelector('.overlay-content') || overlay;
   const items = landmark.trade_inventory || [];
@@ -284,12 +301,10 @@ function showTradeOverlay(landmark, engine) {
     });
   });
 
-  document.getElementById('trade-close').addEventListener('click', () => {
-    overlay.classList.remove('active');
-  });
+  openOverlayDialog(k, overlay, content, document.getElementById('trade-close'));
 }
 
-function showTalkOverlay(landmark, engine) {
+function showTalkOverlay(k, landmark) {
   const overlay = document.getElementById('html-overlay');
   const content = overlay.querySelector('.overlay-content') || overlay;
   const dialogue = NPC_DIALOGUE[Math.floor(Math.random() * NPC_DIALOGUE.length)];
@@ -301,9 +316,7 @@ function showTalkOverlay(landmark, engine) {
   content.innerHTML = html;
   overlay.classList.add('active');
 
-  document.getElementById('talk-close').addEventListener('click', () => {
-    overlay.classList.remove('active');
-  });
+  openOverlayDialog(k, overlay, content, document.getElementById('talk-close'));
 }
 
 function getDayPhase(dateStr) {

@@ -1,5 +1,8 @@
+import { openKeys } from "../lib/input.mjs";
+
 export default function register(k, engine) {
   k.scene("names", (data) => {
+    const keys = openKeys(k);
     // Dim interior background (brown tint)
     k.add([k.rect(640, 480), k.pos(0, 0), k.color(30, 22, 15), k.opacity(0.9)]);
     // Warm interior accents
@@ -97,7 +100,6 @@ export default function register(k, engine) {
       document.getElementById('name-back').addEventListener('click', (e) => {
         e.stopPropagation();
         overlay.classList.remove('active');
-        document.removeEventListener('keydown', onGlobalKey);
         engine.transition('PROFESSION');
       });
 
@@ -106,7 +108,6 @@ export default function register(k, engine) {
         e.stopPropagation();
         const party = randomParty();
         overlay.classList.remove('active');
-        document.removeEventListener('keydown', onGlobalKey);
         engine.submitNames(party[0], [party[1], party[2], party[3], party[4]]);
       });
 
@@ -117,7 +118,6 @@ export default function register(k, engine) {
         step++;
         if (step >= 5) {
           overlay.classList.remove('active');
-          document.removeEventListener('keydown', onGlobalKey);
           engine.submitNames(names[0], [names[1], names[2], names[3], names[4]]);
         } else {
           renderStep();
@@ -129,29 +129,16 @@ export default function register(k, engine) {
         submit();
       });
 
-      input.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          submit();
-        }
-      });
+      keys.on('enter', submit, { typing: true });
     }
 
-    function onGlobalKey(e) {
-      // Keep focus on input if it exists
-      const input = document.getElementById('name-input');
-      if (input && document.activeElement !== input) {
-        input.focus();
-      }
-    }
-    function onContentClick() {
+    function onContentClick(e) {
+      if (e.target.closest('button')) return;
       const input = content.querySelector('input');
       if (input) input.focus();
     }
     content.addEventListener('click', onContentClick);
-    document.addEventListener('keydown', onGlobalKey);
     k.onSceneLeave(() => {
-      document.removeEventListener('keydown', onGlobalKey);
       content.removeEventListener('click', onContentClick);
     });
 

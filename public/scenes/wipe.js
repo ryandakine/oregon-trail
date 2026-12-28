@@ -1,3 +1,5 @@
+import { openKeys } from "../lib/input.mjs";
+
 function humanize(str) {
   if (!str) return str;
   return str.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
@@ -5,6 +7,7 @@ function humanize(str) {
 
 export default function register(k, engine) {
   k.scene("wipe", (data) => {
+    const keys = openKeys(k);
     const W = 640;
     const H = 480;
 
@@ -109,13 +112,14 @@ export default function register(k, engine) {
       k.color(200, 150, 150),
     ]);
 
-    k.onKeyPress("n", readNewspaper);
+    keys.on("n", readNewspaper);
 
     // Share (Daily Trail)
     let shareBtn = null;
+    let shareDaily = null;
     let shareBtnY = null;
     if (engine.dailyMode) {
-      const shareDaily = () => {
+      shareDaily = () => {
         const text = engine.getDailyShareText();
         if (navigator.clipboard) {
           navigator.clipboard.writeText(text);
@@ -138,7 +142,7 @@ export default function register(k, engine) {
         k.color(200, 150, 150),
       ]);
 
-      k.onKeyPress("s", shareDaily);
+      keys.on("s", shareDaily);
     }
 
     // Restart prompt
@@ -152,7 +156,13 @@ export default function register(k, engine) {
     ]);
 
     const restart = () => engine.restart();
-    k.onKeyPress("enter", restart);
+    // Enter keeps its printed meaning until an arrow key moves the ring.
+    const menu = [
+      { x: W / 2 - 215, y: restartY - 13, w: 430, h: 26, act: restart },
+      { x: W / 2 - 100, y: npBtnY, w: 200, h: 34, act: readNewspaper },
+    ];
+    if (shareBtn) menu.push({ x: W / 2 - 90, y: shareBtnY, w: 180, h: 34, act: () => shareDaily() });
+    keys.menu(menu);
     // Tap anywhere that isn't a button restarts. Buttons' own onClick fires
     // first and doesn't restart, so a tap on Newspaper/Share won't also reset.
     k.onClick(() => {

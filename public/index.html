@@ -251,11 +251,6 @@
       background: #241a0c;
       transform: translateY(0);
     }
-    #html-overlay button:focus-visible,
-    #html-overlay .overlay-choice:focus-visible {
-      outline: 2px solid #d4a017;
-      outline-offset: 2px;
-    }
     #html-overlay button:disabled,
     #html-overlay .overlay-choice:disabled,
     #html-overlay .choice-btn:disabled {
@@ -330,6 +325,57 @@
     @keyframes rotate-phone {
       0%, 35% { transform: rotate(0deg); }
       60%, 100% { transform: rotate(-90deg); }
+    }
+    /* The option the keyboard is on. input.mjs keeps it on one control and turns
+       it off for touch play. */
+    :is(button, a, input, canvas):focus { outline: none; }
+    body:not(.no-focus-ring) :is(button, a, input):focus {
+      outline: 3px solid #ffd75e !important;
+      outline-offset: 2px;
+    }
+    body:not(.no-focus-ring) #newspaper-overlay :is(button, a):focus { outline-color: #a33a12 !important; }
+    #pause-button {
+      display: none;
+      position: fixed;
+      right: 6px;
+      bottom: 6px;
+      z-index: 150;
+      width: 44px;
+      height: 44px;
+      border: 1px solid rgba(212, 160, 23, 0.6);
+      border-radius: 50%;
+      background: rgba(20, 14, 8, 0.72);
+      color: #f5e6c8;
+      font: 700 15px/1 'IBM Plex Mono', monospace;
+      letter-spacing: 1px;
+      cursor: pointer;
+    }
+    #pause-button.active { display: block; }
+    #pause-overlay {
+      display: none;
+      position: fixed;
+      inset: 0;
+      z-index: 270;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      background: rgba(8, 6, 4, 0.86);
+      color: #f5e6c8;
+      font-family: Georgia, 'Times New Roman', serif;
+      text-align: center;
+    }
+    #pause-overlay.active { display: flex; }
+    #pause-overlay h2 { color: #d4a017; font-size: 32px; letter-spacing: 2px; margin-bottom: 10px; }
+    #pause-overlay p { margin-bottom: 18px; }
+    #pause-overlay button {
+      min-height: 44px;
+      padding: 10px 22px;
+      border: 1px solid #d4a017;
+      border-radius: 6px;
+      background: #2a1f0e;
+      color: #f5e6c8;
+      font: 16px Georgia, serif;
+      cursor: pointer;
     }
     #newspaper-overlay {
       position: fixed;

@@ -13,11 +13,13 @@ import {
   drawRabbit,
 } from "../lib/draw.mjs";
 import { createJuice, MOTION_OK } from "../lib/juice.mjs";
+import { openKeys } from "../lib/input.mjs";
 import { isDesktopPointer } from "../render-mode.mjs";
 import { yieldSceneryTo3D, backingFor3D } from "../three/active.mjs";
 
 export default function register(k, engine) {
   k.scene("hunting", (data) => {
+    const keys = openKeys(k, { pausable: true });
     const W = 640;
     const H = 480;
     const juice = createJuice(k);
@@ -359,6 +361,7 @@ export default function register(k, engine) {
     let hunting = false;
     let huntDone = false;
     const btnObjs = [];
+    const menu = [];
 
     options.forEach((opt, i) => {
       const bx = startX + i * (btnW + btnGap);
@@ -421,8 +424,11 @@ export default function register(k, engine) {
       ]);
       btnObjs.push({ bg, txt });
 
-      k.onKeyPress(opt.key, choose);
+      keys.on(opt.key, choose);
+      menu.push({ x: bx, y: btnY, w: btnW, h: btnH, act: choose, off: () => disabled });
     });
+    // With no ammunition at all, Cancel is the only choice left.
+    keys.menu(menu, { index: menu.findIndex((m) => !m.off()) });
 
     // Listen for hunt results
     const onResults = (results) => {
@@ -443,6 +449,7 @@ export default function register(k, engine) {
         b.bg.opacity = 0;
         b.txt.opacity = 0;
       }
+      keys.menu([{ x: W / 2 - 170, y: 96, w: 340, h: 24, act: continueAfterHunt }]);
     };
     engine.on("huntResults", onResults);
     k.onSceneLeave(() => engine.off("huntResults", onResults));
@@ -453,9 +460,7 @@ export default function register(k, engine) {
       engine.resumeAdvance();
       engine.transition("TRAVEL");
     };
-    k.onKeyPress("enter", continueAfterHunt);
-    k.onKeyPress("c", continueAfterHunt);
-    k.onKeyPress("space", continueAfterHunt);
+    keys.on("c", continueAfterHunt);
     k.onClick(continueAfterHunt);
 
     // Error recovery

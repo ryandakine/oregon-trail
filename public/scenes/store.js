@@ -1,7 +1,10 @@
+import { openKeys } from "../lib/input.mjs";
+
 const MOTION_OK = !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
 export default function register(k, engine) {
   k.scene("store", (data) => {
+    const keys = openKeys(k);
     // Dim store interior background
     k.add([k.rect(640, 480), k.pos(0, 0), k.color(25, 18, 12), k.opacity(0.95)]);
     // Shelves (brown rects)
@@ -40,7 +43,15 @@ export default function register(k, engine) {
       return '$' + (cents / 100).toFixed(2);
     }
 
+    // Every change redraws the whole panel, so put focus back on the same button.
+    const focusedButton = () => {
+      const el = document.activeElement;
+      if (!content.contains(el) || el.tagName !== 'BUTTON') return null;
+      return el.id ? `#${el.id}` : `.${el.classList[0]}[data-item="${el.dataset.item}"]`;
+    };
+
     function render() {
+      const focused = focusedButton();
       const spent = calcTotal();
       const remaining = budget - spent;
       const challengeBanner = challenge && CHALLENGE_INFO[challenge]
@@ -235,9 +246,11 @@ export default function register(k, engine) {
           });
         }
       }
+      if (focused) content.querySelector(focused)?.focus();
     }
 
     render();
+    keys.list(content, { index: [...content.querySelectorAll('button:not([disabled])')].findIndex((b) => b.id === 'store-recommend') });
 
     // Error recovery
     const onError = ({ message }) => {

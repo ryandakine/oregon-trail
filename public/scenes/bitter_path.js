@@ -1,6 +1,7 @@
 import * as draw from "../lib/draw.mjs";
 import { addTopHud, addBottomHud } from "../lib/hud.mjs";
 import { createHorrorFx } from "../lib/horror-fx.mjs";
+import { openKeys } from "../lib/input.mjs";
 
 // Hidden horror-tier scene (v3 primitive Kaplay). Fires when the server
 // returns trigger === "bitter_path" — late-stage starvation + recent death,
@@ -15,7 +16,7 @@ const CW_ACK_KEY = "ot_bitter_path_cw_acked";
 const TYPE_SPEED_MS = 25;
 const TYPE_MAX_WAIT_MS = 10000;
 // Post-choice outcome hold is enforced by engine.resolveBitterPath's
-// 1500ms setTimeout before transition('TRAVEL'). Scene only needs to render
+// 1500ms hold before transition('TRAVEL'). Scene only needs to render
 // the OUTCOME_LINE on bitterPathResolved; engine keeps the scene mounted.
 const OUTCOME_LINE = {
   dignified: "They rest, and continue.",
@@ -42,6 +43,7 @@ const CHOICE_EVENT = {
 
 export default function register(k, engine) {
   k.scene("bitter_path", (sceneData) => {
+    const keys = openKeys(k, { pausable: true });
     const eventData = sceneData || engine.currentBitterPath;
     const meta = engine.currentBitterPathMeta || null;
     const overlay = document.getElementById("html-overlay");
@@ -169,17 +171,17 @@ export default function register(k, engine) {
         renderScene();
       });
 
-      // Keyboard: S skip, C/Enter continue. Gated on cwOpen so the handlers
+      // Keyboard: S skip, C continue. Gated on cwOpen so the handlers
       // can't fire click() on detached buttons after Continue transitions to
       // the scene body. Also explicitly cancelled on transition + scene-leave.
-      cwKeyHandlers.push(k.onKeyPress("s", () => { if (cwOpen) skipBtn?.click(); }));
-      cwKeyHandlers.push(k.onKeyPress("c", () => { if (cwOpen) contBtn?.click(); }));
-      cwKeyHandlers.push(k.onKeyPress("enter", () => { if (cwOpen) contBtn?.click(); }));
+      cwKeyHandlers.push(keys.on("s", () => { if (cwOpen) skipBtn?.click(); }));
+      cwKeyHandlers.push(keys.on("c", () => { if (cwOpen) contBtn?.click(); }));
 
-      // Focus safer action first (Skip left, LTR scan)
-      requestAnimationFrame(() => skipBtn?.focus?.());
+      // Skip comes first, so Enter takes the safer action unless the player
+      // moves off it.
+      keys.list(content);
 
-      announce("Content warning. Press S to skip, C or Enter to continue.");
+      announce("Content warning. Press S to skip, C to continue.");
     }
 
     function cancelCwKeyHandlers() {
@@ -236,7 +238,7 @@ export default function register(k, engine) {
         // Reduced-motion: drop the typewriter, fade in full text.
         typewriterEl.textContent = description;
         requestAnimationFrame(() => { typewriterEl.style.opacity = "1"; });
-        setTimeout(() => showChoices(choices), 400);
+        engine.after(400, () => showChoices(choices));
       } else {
         runTypewriter(typewriterEl, description, () => showChoices(choices));
       }
@@ -245,11 +247,13 @@ export default function register(k, engine) {
     function runTypewriter(el, text, onDone) {
       let idx = 0;
       let done = false;
+      let skipKey = null;
       const finish = () => {
         if (done) return;
         done = true;
-        if (typeTimer) { clearTimeout(typeTimer); typeTimer = null; }
-        if (maxWaitTimer) { clearTimeout(maxWaitTimer); maxWaitTimer = null; }
+        skipKey?.cancel();
+        if (typeTimer) { typeTimer.cancel(); typeTimer = null; }
+        if (maxWaitTimer) { maxWaitTimer.cancel(); maxWaitTimer = null; }
         el.textContent = text;
         if (overlayClickHandler) {
           overlay.removeEventListener("click", overlayClickHandler);
@@ -261,7 +265,7 @@ export default function register(k, engine) {
         if (done) return;
         if (idx < text.length) {
           el.textContent += text[idx++];
-          typeTimer = setTimeout(step, TYPE_SPEED_MS);
+          typeTimer = engine.after(TYPE_SPEED_MS, step);
         } else {
           finish();
         }
@@ -273,7 +277,8 @@ export default function register(k, engine) {
       overlay.addEventListener("click", overlayClickHandler);
       // Defensive cap: if description is long enough that 25ms/char runs past
       // 10s, auto-show the rest so the player isn't stuck on a slow reveal.
-      maxWaitTimer = setTimeout(finish, TYPE_MAX_WAIT_MS);
+      maxWaitTimer = engine.after(TYPE_MAX_WAIT_MS, finish);
+      skipKey = keys.on(["enter", "space"], finish);
       step();
     }
 
@@ -296,11 +301,8 @@ export default function register(k, engine) {
         buttons.push(btn);
       });
 
-      requestAnimationFrame(() => buttons[0]?.focus?.());
-
-      choiceKeyHandlers.push(k.onKeyPress("1", () => { if (choices.length >= 1) buttons[0]?.click(); }));
-      choiceKeyHandlers.push(k.onKeyPress("2", () => { if (choices.length >= 2) buttons[1]?.click(); }));
-      choiceKeyHandlers.push(k.onKeyPress("3", () => { if (choices.length >= 3) buttons[2]?.click(); }));
+      buttons.forEach((b, i) => choiceKeyHandlers.push(keys.on(String(i + 1), () => b.click())));
+      keys.list(choicesEl);
     }
 
     function disableChoices(buttons) {
@@ -363,10 +365,10 @@ export default function register(k, engine) {
         // through to the generic message and stay retryable.
         if (message === "already_resolved") {
           errP.textContent = "This moment has already passed.";
-          setTimeout(() => engine.transition("TRAVEL"), 2000);
+          engine.after(2000, () => engine.transition("TRAVEL"));
         } else if (message === "event_hash_mismatch" || message === "wrong_trigger_kind") {
           errP.textContent = "State out of sync. Returning to the trail.";
-          setTimeout(() => engine.transition("TRAVEL"), 2000);
+          engine.after(2000, () => engine.transition("TRAVEL"));
         } else {
           errP.textContent = message || "Something went wrong. Try again.";
         }
@@ -376,8 +378,8 @@ export default function register(k, engine) {
     engine.on("error", onError);
 
     function cleanup() {
-      if (typeTimer) { clearTimeout(typeTimer); typeTimer = null; }
-      if (maxWaitTimer) { clearTimeout(maxWaitTimer); maxWaitTimer = null; }
+      if (typeTimer) { typeTimer.cancel(); typeTimer = null; }
+      if (maxWaitTimer) { maxWaitTimer.cancel(); maxWaitTimer = null; }
       if (overlayClickHandler) {
         overlay.removeEventListener("click", overlayClickHandler);
         overlayClickHandler = null;
