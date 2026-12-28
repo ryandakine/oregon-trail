@@ -90,6 +90,21 @@ describe("agency + virality features", () => {
     expect(reached).toBe("HUNTING");
   });
 
+  it("T-hunt-refused: Hunt at a fort with no ammunition says so and stays at the fort", async () => {
+    await h.seedEngine({ profession: "farmer", supplies: { ammo: 0 } });
+    const r = await h.page.evaluate(() => {
+      const e = window.engine as unknown as { state: string; _pendingHuntOnTravel: boolean; requestHuntFromLandmark(): void; on(n: string, f: (x: { message: string }) => void): void; off(n: string, f: unknown): void };
+      let said = "";
+      const hear = (x: { message: string }) => { said = x.message; };
+      e.state = "LANDMARK";
+      e.on("landmarkActionResult", hear);
+      e.requestHuntFromLandmark();
+      e.off("landmarkActionResult", hear);
+      return { said, state: e.state, waiting: !!e._pendingHuntOnTravel };
+    });
+    expect(r).toEqual({ said: "No ammunition left to hunt with.", state: "LANDMARK", waiting: false });
+  });
+
   // ── Hunt pressed while a travel day is still loading ──
   // The day's answer decides the next screen, so a hunt opened before it lands
   // was swept away by the event, river or landmark. The press has to survive:

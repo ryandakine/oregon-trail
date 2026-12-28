@@ -15,8 +15,8 @@ describe("trail play copy", () => {
   });
 
   it("the wait screen does not name Claude", () => {
-    const main = readFileSync("public/main.js", "utf8");
-    expect(main).not.toContain("Written live by Claude.");
-    expect(main).toContain("Written live as you play.");
+    const lines = readFileSync("public/lib/wait-line.mjs", "utf8");
+    expect(lines).toContain("Writing what happens next…");
+    expect(lines + readFileSync("public/main.js", "utf8")).not.toMatch(/by Claude/i);
   });
 });

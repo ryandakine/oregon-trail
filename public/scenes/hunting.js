@@ -219,10 +219,15 @@ export default function register(k, engine) {
     const animals2D = drawGame(k, field);
     const sight = createSight();
     k.setCursor("crosshair");
+    // The game reads keys off its canvas, and a button on a page over it may have
+    // had the focus last.
+    document.querySelector("canvas:not(#three-canvas)")?.focus();
     k.onSceneLeave(() => { sight.remove(); k.setCursor("default"); });
-    // hunt → ending → sending → done | failed. `since` is when a stage began.
-    let stage = "hunt", since = k.time();
-    const enter = (next) => { stage = next; since = k.time(); };
+    // hunt → ending → sending → done | failed.
+    // Timed by the clock on the wall: on a slow phone the game's own runs behind.
+    let stage = "hunt", began = performance.now();
+    const enter = (next) => { stage = next; began = performance.now(); };
+    const inStage = () => (performance.now() - began) / 1000;
 
     // ── What the player reads: rounds, daylight, meat ──
     const label = (text, x, y, size, anchor = "left", z = 52) => k.add([
@@ -292,10 +297,10 @@ export default function register(k, engine) {
     const under = { w: 190, at: (w) => k.vec2((W - w) / 2, PANEL.y + PANEL.h + 10) };
     const goOn = button("Continue", under, () => {
       // A last tap at an animal must not close the results before they are read.
-      if (k.time() - since > 1) leave();
+      if (inStage() > 1) leave();
     }, { keys: ["enter", "c"] });
-    const again = button("Try again", { w: 170, at: (w) => k.vec2(W / 2 - w - 6, PANEL.y + PANEL.h + 10) }, () => { if (k.time() - since > 0.4) send(); }, { keys: ["enter", "t"] });
-    const giveUp = button("Leave it", { w: 170, at: () => k.vec2(W / 2 + 6, PANEL.y + PANEL.h + 10) }, () => { if (k.time() - since > 0.4) leave(); }, { color: PALETTE.stone, keys: ["escape"] });
+    const again = button("Try again", { w: 170, at: (w) => k.vec2(W / 2 - w - 6, PANEL.y + PANEL.h + 10) }, () => { if (inStage() > 0.4) send(); }, { keys: ["enter", "t"] });
+    const giveUp = button("Leave it", { w: 170, at: () => k.vec2(W / 2 + 6, PANEL.y + PANEL.h + 10) }, () => { if (inStage() > 0.4) leave(); }, { color: PALETTE.stone, keys: ["escape"] });
     function showBoard(head, text, ...which) {
       board.hidden = title.hidden = body.hidden = !head;
       for (const o of topBar) o.hidden = !!head;
@@ -362,10 +367,11 @@ export default function register(k, engine) {
     }
 
     k.onClick(() => {
-      if (stage !== "hunt") return;
+      // A tap already on its way when the screen changed was meant for the trail.
+      if (stage !== "hunt" || (field.shots.length === 0 && inStage() < 0.5)) return;
       const p = k.mousePos();
       if (buttons.some((b) => b.covers(p.x, p.y))) return;
-      if (!threeActive() && (p.x < 0 || p.x > W)) return; // the 2D meadow ends with the frame
+      if (!threeActive() && (p.x < 0 || p.x > W || p.y < 0 || p.y > H)) return; // the 2D meadow ends with the frame
       shoot(p.x, p.y);
     });
     k.onMouseMove((p) => {
@@ -437,7 +443,7 @@ export default function register(k, engine) {
         }
       }
       // Let the last animal fall before the meat is counted.
-      if (stage === "ending" && now - since > 0.9) send();
+      if (stage === "ending" && inStage() > 0.9) send();
     });
 
     const onResults = (results) => {

@@ -1313,6 +1313,7 @@ export function initThree(engine) {
     if (on === sharp) return;
     sharp = on;
     renderer.setPixelRatio(on ? Math.min(window.devicePixelRatio, 1.75) : 1);
+    vfx.setSharpness(renderer.getPixelRatio());
   }
 
   // Down only, while running: what the low tier never builds is switched off.

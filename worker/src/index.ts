@@ -1565,8 +1565,10 @@ export async function handleHunt(
 
   // The herd hangs on the signature the server itself makes for this state, not
   // on the text that came in: a signature still verifies in other letter cases,
-  // and each spelling would have been a fresh herd.
-  const canonical = await signState(verified.state, env.HMAC_SECRET);
+  // and each spelling would have been a fresh herd. The state is signed as it
+  // came, before verifyIncomingState() brought an old save up to date, because
+  // that is what the player's screen drew the herd from.
+  const canonical = await signState(body.signed_state.state, env.HMAC_SECRET);
 
   // A hunt with aimed shots says which animal each one hit; scoreHunt() counts
   // the meat from the server's own copy of the herd. Without `shots` it is a

@@ -221,14 +221,21 @@ async function main() {
     await snap('08_hunting_meadow.png');
 
     // Take a shot
-    console.log('Taking careful shot in hunting meadow...');
-    await pressCanvasKey('2'); // (2) Careful shot
+    console.log('Shooting at the nearest animal in the hunting meadow...');
+    const deer = await page.evaluate(() => {
+      const f = window.engine.hunt.field, s = Math.min(innerWidth / 640, innerHeight / 480);
+      const b = f.boxOf(f.animals.filter((a) => a.state === 'in').sort((p, q) => Math.abs(p.u) - Math.abs(q.u))[0]);
+      return { x: innerWidth / 2 + (b.x - 320) * s, y: innerHeight / 2 + (b.y - 240) * s };
+    });
+    await page.mouse.click(deer.x, deer.y);
+    await page.waitForTimeout(1000);
+    await page.evaluate(() => window.engine.hunt.field.stop());
     // Wait for hunt result to arrive from API
     await page.waitForFunction(() => {
       const texts = window.k.get('*').filter(o => o.text).map(o => o.text);
-      return texts.some(t => t.includes('Press ENTER') || t.includes('rounds and got') || t.includes('Harvested'));
+      return texts.some(t => t.includes('You brought back') || t.includes('No meat this time'));
     }, { timeout: 15000 });
-    await page.waitForTimeout(1000);
+    await page.waitForTimeout(1300);
     await snap('09_hunting_result.png');
 
     // Return to travel

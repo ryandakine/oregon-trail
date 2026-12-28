@@ -126,8 +126,10 @@ for (let i = 0; i < TICKS; i++) {
       problems.push('LANDMARK: mouse click on Continue missed; key 4 worked');
     }
   } else if (s === 'HUNTING') {
-    await page.keyboard.press('1'); // quick shot
-    await page.waitForTimeout(2500);
+    await page.keyboard.press('Space'); // one shot from the middle of the frame
+    await page.waitForTimeout(400);
+    await ev(() => window.engine.hunt?.field.stop()); // and call it a day
+    await page.waitForTimeout(4000);
     await page.screenshot({ path: path.join(OUT, `${String(i).padStart(3, '0')}-hunting-result.png`) });
     await page.keyboard.press('Enter');
     if (!(await waitLeave('HUNTING', 6000))) { await page.keyboard.press('Space'); await waitLeave('HUNTING', 4000); }

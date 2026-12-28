@@ -140,6 +140,19 @@ describe("POST /api/hunt with aimed shots", () => {
     expect(again.signed_state).toEqual(first.signed_state);
   });
 
+  it("a run saved before the state had a version is paid for the herd its player saw", async () => {
+    const s = await signed(80, (st) => {
+      const old = st as { state_version?: number; simulation: Partial<GameState["simulation"]> };
+      delete old.state_version;
+      delete old.simulation.recent_event_titles;
+      delete old.simulation.pending_effects;
+    });
+    const herd = huntHerd(s.signature), shots = perfect(herd).slice(0, 12);
+    const r = await hunt({ signed_state: s, ammo_spent: 12, shots });
+    expect(r.status).toBe(200);
+    expect(r.results).toEqual(scoreHunt(herd, shots));
+  });
+
   it("the most anyone can claim is the one herd, and never over the cap", async () => {
     const s = await signed();
     const herd = huntHerd(s.signature);

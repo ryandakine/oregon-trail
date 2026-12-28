@@ -37,7 +37,7 @@ async function serveHunts(page: Page, sent: Any[], fail: { times: number; status
   });
 }
 
-async function openHunt(page: Page, { ammo = 48, signature = "b", miles = 100 } = {}) {
+async function openHunt(page: Page, { ammo = 48, signature = "b", miles = 100, settle = true } = {}) {
   await page.evaluate(([state, sig]) => {
     const e = window.engine as Any;
     if (e.state === "HUNTING") e.transition("TITLE");
@@ -47,7 +47,7 @@ async function openHunt(page: Page, { ammo = 48, signature = "b", miles = 100 } 
     e.transition("HUNTING");
   }, [stateFor(ammo, miles), signature] as [unknown, string]);
   await page.waitForFunction(() => (window.k as Any).getSceneName() === "hunting" && (window.engine as Any).hunt && document.getElementById("hunt-sight"), null, { timeout: 20000 });
-  await page.waitForTimeout(150);
+  if (settle) await page.waitForTimeout(650); // the hunt ignores the tail of a double tap
 }
 const field = (page: Page) => page.evaluate(() => {
   const f = (window.engine as Any).hunt?.field;
@@ -60,7 +60,8 @@ const skip = (page: Page, ms: number) => page.evaluate((m) => { const f = (windo
 /** Where an animal is on the page right now, in CSS pixels. `side`: one in the bars. */
 const target = (page: Page, side = false) => page.evaluate((beside) => {
   const f = (window.engine as Any).hunt.field, s = Math.min(innerWidth / 640, innerHeight / 480);
-  const clear = f.animals.filter((a: Any) => a.state === "in").map((a: Any) => ({ id: a.id, kind: a.kind, ...f.boxOf(a) }))
+  // One that is standing: drawn in software, a running one is gone between look and tap.
+  const clear = f.animals.filter((a: Any) => a.state === "in" && (beside || a.speed < 0.2)).map((a: Any) => ({ id: a.id, kind: a.kind, ...f.boxOf(a) }))
     .map((b: Any) => ({ ...b, px: innerWidth / 2 + (b.x - 320) * s, py: innerHeight / 2 + (b.y - 240) * s }))
     .filter((b: Any) => b.px > 12 && b.px < innerWidth - 12 && (beside ? Math.abs(b.x - 320) > 335 : Math.abs(b.x - 320) < 190));
   return clear[0] ?? null;
@@ -147,6 +148,14 @@ for (const mode of ["2D backup", "3D"] as const) {
       await page.waitForFunction(() => (window.engine as Any).state === "TRAVEL", null, { timeout: 5000 });
       expect(sent).toEqual([]);
       expect(await page.evaluate(() => (window.engine as Any).supplies.ammo)).toBe(48);
+    }, 40000);
+
+    it("the second tap of a double tap on Hunt is not a shot", async () => {
+      await openHunt(page, { settle: false });
+      await page.touchscreen.tap(400, 250);
+      await page.waitForTimeout(200);
+      expect((await field(page)).shots).toEqual([]);
+      expect(await texts(page)).toContain("Leave");
     }, 40000);
 
     it("a dropped connection keeps the shots, and Try again sends the same ones", async () => {

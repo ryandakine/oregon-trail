@@ -499,7 +499,7 @@ class GameEngine {
   async _fetchPrices() {
     if (_pricesFetched) return;
     try {
-      const res = await fetch(this.apiBase + '/api/prices');
+      const res = await fetch(this.apiBase + '/api/prices', { signal: AbortSignal.timeout?.(5000) });
       if (res.ok) {
         const data = await res.json();
         if (data.prices) { STORE_PRICES = data.prices; _pricesFetched = true; }
@@ -1360,6 +1360,11 @@ class GameEngine {
   // its auto-advance), then hunt. Pure scene-routing, not simulation logic.
   requestHuntFromLandmark() {
     if (this._busy) return; // a rest or a trade is still being settled
+    const refusal = this.huntRefusal();
+    if (refusal) { // say so here, and keep the player at the fort
+      this.emit('landmarkActionResult', { action: 'hunt', message: refusal });
+      return;
+    }
     this._pendingHuntOnTravel = true;
     this.currentLandmark = null;
     this.transition('TRAVEL');
@@ -1377,7 +1382,7 @@ class GameEngine {
   // safe. `ammo_spent` is what a server from before the shooting hunt reads.
   async submitHunt(shots, signed = this.signedState) {
     const lock = this._take('hunt');
-    if (!lock) return;
+    if (!lock) { this.emit('huntFailed', { message: 'busy' }); return; }
     try {
       const res = await this.api('/api/hunt', { signed_state: signed, ammo_spent: shots.length, shots });
       if (!this._mine(lock)) return;

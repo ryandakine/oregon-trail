@@ -16,3 +16,6 @@ screenshots/3d/
 
 # 2D vs 3D comparison sheets (regenerable)
 screenshots/compare-2d-3d/
+
+# Python leaves this beside the Blender scripts
+__pycache__/

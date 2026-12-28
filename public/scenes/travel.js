@@ -583,7 +583,7 @@ export default function register(k, engine) {
     const huntWaits = () => { huntPill.labelText.text = "Hunt next"; };
     if (engine._pendingHuntOnTravel) huntWaits();
     engineOn("huntWaiting", huntWaits);
-    engineOn("huntRefused", ({ message }) => showFloatingText(message));
+    engineOn("huntRefused", ({ message }) => { huntPill.labelText.text = "(H) Hunt"; showFloatingText(message); });
 
     const soundLabelFor = () => (window.audio?.isMuted?.() ? "(M) Muted" : "(M) Sound");
     const soundPill = addActionPill(k, {

@@ -29,6 +29,19 @@ jobs:
       # logs but not download files.
       - if: always()
         run: for f in out/*.jpg; do echo "SHOT $(basename $f)"; base64 -w 3000 $f; echo "ENDSHOT"; done
+  live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    if: contains(github.event.head_commit.message, '[live]')
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm install --no-audit --no-fund
+      - run: npx playwright install --with-deps chromium
+      - run: node scripts/hunt-live-check.mjs out
+      - if: always()
+        run: for f in out/*.jpg; do echo "SHOT $(basename $f)"; base64 -w 3000 $f; echo "ENDSHOT"; done
   tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 45

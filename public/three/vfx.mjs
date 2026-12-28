@@ -592,8 +592,17 @@ export function createVfx() {
    * @param {number} heightPx  renderer height in device pixels
    * @param {number} fovDeg    vertical FOV of the camera
    */
+  let _scale = 600, _sharpness = 1;
   function setViewport(heightPx, fovDeg) {
-    mat.uniforms.uScale.value = heightPx / (2 * Math.tan((fovDeg * Math.PI) / 360));
+    _scale = heightPx / (2 * Math.tan((fovDeg * Math.PI) / 360));
+    mat.uniforms.uScale.value = _scale * _sharpness;
+  }
+
+  /** The renderer went to `ratio` device pixels for each one it was sized for:
+   *  keep the particles the same size on the screen. */
+  function setSharpness(ratio) {
+    _sharpness = ratio;
+    mat.uniforms.uScale.value = _scale * ratio;
   }
 
   /** Release GPU resources. */
@@ -614,6 +623,7 @@ export function createVfx() {
     shotDust,
     embers,
     setViewport,
+    setSharpness,
     dispose,
   };
 }
