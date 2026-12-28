@@ -68,7 +68,7 @@ for (const [name, [shape, query, miles, tone, signature]] of Object.entries(SHOT
   }, [miles, tone, signature]);
   await page.waitForFunction(() => !!document.getElementById('hunt-sight') && !!window.engine.hunt, null, { timeout: 60000 });
   await page.waitForTimeout(600);
-  const snap = async (tag) => { await page.screenshot({ path: path.join(OUT, `${name}-${tag}.png`) }); console.log(`${name}-${tag}`); };
+  const snap = async (tag) => { await page.screenshot({ path: path.join(OUT, `${name}-${tag}.jpg`), type: 'jpeg', quality: 84 }); console.log(`${name}-${tag}`); };
   // Software drawing is slow: run the field on without drawing it.
   const run = (ms) => page.evaluate((m) => { for (let t = 0; t < m; t += 33) window.engine.hunt.field.step(33); }, ms);
   const aim = () => page.evaluate(() => {
