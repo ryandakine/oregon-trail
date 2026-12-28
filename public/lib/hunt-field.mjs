@@ -23,12 +23,19 @@ const BOX = TAN * (FRAME.w / FRAME.h); // half the 4:3 frame's width at one metr
 
 // Per kind: length and height in metres as drawn (a jackrabbit is drawn over
 // size, or it would be a dozen pixels on a phone), the band of distances it
-// keeps to, and its walk in metres a second.
+// keeps to, its walk and trot in metres a second, and the ground one stride
+// covers walking and running.
 export const KINDS = {
-  rabbit:  { long: 0.95, tall: 0.85, near: 6.4, far: 8.2,  walk: 0.8, trot: 1.9 },
-  deer:    { long: 1.75, tall: 1.65, near: 8.6, far: 12.8, walk: 0.9, trot: 2.4 },
-  buffalo: { long: 3.0,  tall: 1.95, near: 14,  far: 18.5, walk: 0.8, trot: 2.2 },
+  rabbit:  { long: 0.95, tall: 0.85, near: 6.4, far: 8.2,  walk: 0.8, trot: 1.9, stride: [0.62, 1.0] },
+  deer:    { long: 1.75, tall: 1.65, near: 8.6, far: 12.8, walk: 0.9, trot: 2.4, stride: [1.05, 2.1] },
+  buffalo: { long: 3.0,  tall: 1.95, near: 14,  far: 18.5, walk: 0.8, trot: 2.2, stride: [1.35, 2.5] },
 };
+/** How far an animal is from a walk (0) to a run (1) at a speed. */
+export function runShare(kind, speed) {
+  const { walk, trot } = KINDS[kind];
+  const t = Math.min(1, Math.max(0, (speed - walk * 1.15) / (trot - walk * 1.15)));
+  return t * t * (3 - 2 * t);
+}
 // A bolting animal crosses the same share of the frame each second however far
 // off it is, or a near rabbit would be gone before a thumb could follow it.
 const BOLT = 0.34;          // frame-metres at one metre, per second
@@ -72,11 +79,13 @@ export function createField({ signature = 'meadow', rounds = MAX_ROUNDS } = {}) 
     const k = KINDS[h.kind];
     const d = k.near + ((k.far - k.near) * h.lane) / 99;
     return {
-      ...h, d, u: 0, dir: -h.side, speed: 0, dist: 0, goal: 0,
+      ...h, d, u: 0, dir: -h.side, face: -h.side, speed: 0, step: h.gait / 100, goal: 0,
       state: 'waiting',       // waiting | in | down | gone | away
       doing: 'stand',         // walk | trot | graze | stand | run | stagger
       until: 0, wounds: 0,
-      graze: 0, fall: 0, sink: 0, reel: 0, // 0..1, for whoever draws it
+      // For whoever draws it: strides taken, and 0..1 of each posture. `face` is
+      // `dir` as the body turns to it, -1..1.
+      graze: 0, fall: 0, sink: 0, reel: 0,
     };
   });
   let wide = BOX;             // half the window's width at one metre
@@ -107,7 +116,8 @@ export function createField({ signature = 'meadow', rounds = MAX_ROUNDS } = {}) 
     a.state = 'in';
     a.goal = pickGoal(a);
     a.u = from ?? a.side * edge(a);
-    a.dir = a.goal >= a.u ? 1 : -1;
+    a.dir = a.goal === a.u ? a.dir : a.goal > a.u ? 1 : -1;
+    a.face = a.dir;
     a.doing = from === undefined ? 'trot' : 'graze';
     a.until = now + 2500 + roll(4000);
     a.graze = from === undefined ? 0 : 1;
@@ -174,7 +184,9 @@ export function createField({ signature = 'meadow', rounds = MAX_ROUNDS } = {}) 
     }
     a.speed = toward(a.speed, want, s * (want > a.speed ? 14 : 6));
     a.u += a.dir * a.speed * s;
-    a.dist += a.speed * s;
+    const k0 = k.stride[0];
+    a.step += (a.speed * s) / (k0 + (k.stride[1] - k0) * runShare(a.kind, a.speed));
+    a.face = toward(a.face, a.dir, s * 7);
     a.graze = toward(a.graze, a.doing === 'graze' ? 1 : 0, s * (a.doing === 'run' ? 8 : 2.2));
     a.reel = toward(a.reel, a.doing === 'stagger' ? 1 : 0, s * 4);
     if (Math.abs(a.u) > edge(a) && a.u * a.dir > 0) { a.state = 'away'; a.speed = 0; a.until = now + 2500; }
@@ -213,6 +225,8 @@ export function createField({ signature = 'meadow', rounds = MAX_ROUNDS } = {}) 
 
   return {
     herd, animals, shots, marks, limit,
+    /** ms since the meadow opened; `clock` is ms of the hunt itself. */
+    get now() { return now; },
     get clock() { return clock; },
     get running() { return running; },
     get over() { return over; },

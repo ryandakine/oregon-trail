@@ -109,9 +109,10 @@ function shadowed(mesh) {
 // the scene's own light uniforms keeps the ink dark at night and warm at dusk
 // with nothing for the integrator to wire up.
 const OUTLINE_WIDTH = 0.035;
-const _outlineMats = new Map(); // width → material
-function outlineMaterial(width) {
-  if (_outlineMats.has(width)) return _outlineMats.get(width);
+const _outlineMats = new Map(); // width, and whether for a skinned mesh → material
+export function outlineMaterial(width, skinned = false) {
+  const key = `${width}:${skinned}`;
+  if (_outlineMats.has(key)) return _outlineMats.get(key);
   const mat = new THREE.ShaderMaterial({
     uniforms: THREE.UniformsUtils.merge([
       THREE.UniformsLib.lights,
@@ -120,9 +121,15 @@ function outlineMaterial(width) {
     vertexShader: `
       uniform float uWidth;
       attribute vec4 color; // a: how much ink this part takes; 1 where not given
+      #include <skinning_pars_vertex>
       void main() {
+        vec3 objectNormal = normal;
+        vec3 transformed = position;
+        #include <skinbase_vertex>
+        #include <skinnormal_vertex>
+        #include <skinning_vertex>
         gl_Position = projectionMatrix * modelViewMatrix *
-          vec4(position + normalize(normal) * uWidth * color.a, 1.0);
+          vec4(transformed + normalize(objectNormal) * uWidth * color.a, 1.0);
       }`,
     fragmentShader: `
       #include <common>
@@ -146,7 +153,7 @@ function outlineMaterial(width) {
     side: THREE.BackSide,
     lights: true,
   });
-  _outlineMats.set(width, mat);
+  _outlineMats.set(key, mat);
   return mat;
 }
 

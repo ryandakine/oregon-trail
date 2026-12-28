@@ -644,6 +644,8 @@ export function createTrailAudio() {
         case 'death':   _stingDeath(); break;
         case 'arrival': _stingArrival(); break;
         case 'gunshot': _stingGunshot(); break;
+        case 'reload':  _stingReload(); break;
+        case 'hit':     _stingHit(); break;
         default: break;
       }
     } catch { /* silence */ }
@@ -691,6 +693,18 @@ export function createTrailAudio() {
     noise(ctx, noiseBuf, master, 0.25, 1800, 0.35, 0.7);
     noise(ctx, noiseBuf, master, 0.08, 180, 0.28, 0.6);
     tone(ctx, master, 120, 0.06, 0.18, 'sine');
+  }
+
+  // Trigger pulled while the rifle is being loaded: a dry click of the lock
+  function _stingReload() {
+    noise(ctx, noiseBuf, master, 0.03, 2600, 0.14, 0.6, 'bandpass');
+    tone(ctx, master, 900, 0.03, 0.04, 'square');
+  }
+
+  // A shot that struck home: a dull thump just after the report
+  function _stingHit() {
+    tone(ctx, master, 150, 0.16, 0.20, 'sine', 0.09, 70);
+    tone(ctx, master, 392, 0.12, 0.06, 'triangle', 0.12);
   }
 
   // ── One-shot helpers ─────────────────────────────────────────────────────

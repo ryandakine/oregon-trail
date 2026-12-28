@@ -8,45 +8,34 @@ import {
   drawCloud,
   drawRock,
   drawGrassTuft,
-  drawBison,
-  drawDeer,
-  drawRabbit,
 } from "../lib/draw.mjs";
 import { createJuice, MOTION_OK } from "../lib/juice.mjs";
 import { isDesktopPointer } from "../render-mode.mjs";
-import { yieldSceneryTo3D, backingFor3D } from "../three/active.mjs";
+import { threeActive, yieldSceneryTo3D } from "../three/active.mjs";
+import { createField } from "../lib/hunt-field.mjs";
+import { drawGame } from "../lib/game-sprites.mjs";
+import { createSight, framePerPixel } from "../lib/hunt-sight.mjs";
+import { MAX_ROUNDS } from "../lib/hunt-plan.mjs";
+
+const NAMES = { buffalo: ["buffalo", "buffalo"], deer: ["deer", "deer"], rabbit: ["rabbit", "rabbits"] };
+const ENDINGS = {
+  light: "The light is gone.",
+  rounds: "That was your last round for this hunt.",
+  herd: "The meadow is empty.",
+  done: "You head back to the wagon.",
+};
+
+/** "2 deer and 1 rabbit", from the server's count of what fell. */
+export function bagText(hits = {}) {
+  const parts = Object.entries(NAMES).filter(([k]) => hits[k] > 0).map(([k, [one, many]]) => `${hits[k]} ${hits[k] === 1 ? one : many}`);
+  return parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0] || "";
+}
 
 export default function register(k, engine) {
-  k.scene("hunting", (data) => {
+  k.scene("hunting", () => {
     const W = 640;
     const H = 480;
     const juice = createJuice(k);
-    const miles = engine.milesTraveled ?? data?.miles ?? 0;
-
-    function spawnShotBurst(x, y) {
-      const burst = k.add([
-        k.pos(x, y),
-        k.particles({
-          max: 16,
-          speed: [50, 130],
-          lifeTime: [0.25, 0.45],
-          angle: [0, 0],
-          angularVelocity: [0, 0],
-          acceleration: [k.vec2(0, 150), k.vec2(0, 250)],
-          damping: [0.1, 0.3],
-          colors: [k.rgb(...PALETTE.goldBright), k.rgb(...PALETTE.dust), k.rgb(...PALETTE.cloud)],
-          opacities: [0.95, 0],
-          scales: [0.6, 0.15],
-        }, {
-          direction: -90,
-          spread: 140,
-          rate: 0,
-        }),
-        k.z(55),
-      ]);
-      burst.emit(k.randi(8, 14));
-      k.wait(0.55, () => burst.destroy());
-    }
 
     // ── Sky gradient & atmosphere ──
     const SKY_BANDS = 14;
@@ -148,21 +137,6 @@ export default function register(k, engine) {
       drawGrassTuft(k, gx, gy);
     }
 
-    // ── Wildlife entities (2-4 grazing/roaming) ──
-    // CRITICAL: DO NOT add k.area() to any animal entities (pinned by T-tap-hunting)
-    const wildlife = [];
-    const bison = drawBison(k, 150, 260, { scale: 0.85, animate: MOTION_OK, z: 15 });
-    wildlife.push(bison);
-
-    const deer = drawDeer(k, 385, 275, { scale: 0.95, buck: true, animate: MOTION_OK, z: 16 });
-    wildlife.push(deer);
-
-    const rabbit = drawRabbit(k, 500, 345, { scale: 1.1, animate: MOTION_OK, z: 20 });
-    wildlife.push(rabbit);
-
-    const deer2 = drawDeer(k, 275, 225, { scale: 0.6, buck: false, flipX: true, animate: MOTION_OK, z: 10 });
-    wildlife.push(deer2);
-
     // ── Foreground framing tall grass blades ──
     const grassBlades = [];
     const bladeSeed = seedFrom(W, H);
@@ -231,242 +205,259 @@ export default function register(k, engine) {
       });
     }
 
-    // Sky, meadow, game and grass are backdrop (the animals carry no hit
-    // areas); the 3D meadow replaces them while it draws.
+    // Sky, meadow and grass are backdrop; the 3D meadow replaces them while it
+    // draws. The animals are drawn by whichever of the two is on the screen.
     yieldSceneryTo3D(k, k.get().slice());
 
-    // ── Gun sight / crosshair reticle ──
-    // Subtle sight that tracks mouse pointer on desktop or gently breathes at center
-    const reticle = k.add([
-      k.pos(W / 2, 260),
-      k.z(48),
-      k.opacity(0.7),
+    // ── The hunt ──
+    // main.js opens it with the screen, from the signed state the herd hangs on.
+    // A screen opened with no run behind it (a test, a preview) gets a meadow too.
+    const hunt = engine.hunt || (engine.hunt = { field: createField({ rounds: engine.supplies?.ammo || MAX_ROUNDS }), signed: engine.signedState });
+    const { field, signed } = hunt;
+    k.onSceneLeave(() => { if (engine.hunt === hunt) engine.hunt = null; });
+
+    const animals2D = drawGame(k, field);
+    const sight = createSight();
+    k.setCursor("crosshair");
+    k.onSceneLeave(() => { sight.remove(); k.setCursor("default"); });
+    // hunt → ending → sending → done | failed. `since` is when a stage began.
+    let stage = "hunt", since = k.time();
+    const enter = (next) => { stage = next; since = k.time(); };
+
+    // ── What the player reads: rounds, daylight, meat ──
+    const label = (text, x, y, size, anchor = "left", z = 52) => k.add([
+      k.text(text, { size }), k.pos(x, y), k.anchor(anchor), k.color(...PALETTE.cloud), k.z(z),
     ]);
-
-    // Translucent sight lens
-    reticle.add([
-      k.circle(18),
-      k.color(...PALETTE.canvasShadow),
-      k.opacity(0.18),
-      k.anchor("center"),
+    const panel = (x, y, w, h, z = 51, opacity = 0.72) => k.add([
+      k.rect(w, h, { radius: 6 }), k.pos(x, y), k.color(24, 26, 44), k.opacity(opacity), k.z(z),
     ]);
-    // Center bead dot
-    reticle.add([
-      k.circle(1.5),
-      k.color(...PALETTE.outline),
-      k.anchor("center"),
-    ]);
-    // 4 crosshair lines with center aperture gap
-    reticle.add([
-      k.rect(1.5, 9),
-      k.pos(0, -15),
-      k.color(...PALETTE.outline),
-      k.anchor("center"),
-    ]);
-    reticle.add([
-      k.rect(1.5, 9),
-      k.pos(0, 15),
-      k.color(...PALETTE.outline),
-      k.anchor("center"),
-    ]);
-    reticle.add([
-      k.rect(9, 1.5),
-      k.pos(-15, 0),
-      k.color(...PALETTE.outline),
-      k.anchor("center"),
-    ]);
-    reticle.add([
-      k.rect(9, 1.5),
-      k.pos(15, 0),
-      k.color(...PALETTE.outline),
-      k.anchor("center"),
-    ]);
+    panel(8, 8, 624, 44);
+    const roundsText = label("", 22, 30, 20);
+    const meatText = label("", 618, 30, 20, "right");
+    // Daylight: a bar the sun slides down as the hunt's 45 seconds go.
+    const BAR = { x: 232, y: 30, w: 176, h: 8 };
+    k.add([k.rect(BAR.w, BAR.h, { radius: 4 }), k.pos(BAR.x, BAR.y), k.anchor("left"), k.color(70, 74, 104), k.z(52)]);
+    const light = k.add([k.rect(BAR.w, BAR.h, { radius: 4 }), k.pos(BAR.x, BAR.y), k.anchor("left"), k.color(...PALETTE.flowerGold), k.z(53)]);
+    const sunDisc = k.add([k.circle(9), k.pos(BAR.x + BAR.w, BAR.y), k.anchor("center"), k.color(...PALETTE.sunCore), k.outline(2, k.rgb(...PALETTE.outline)), k.z(54)]);
 
-    reticle.onUpdate(() => {
-      if (isDesktopPointer()) {
-        const mp = k.mousePos();
-        if (mp && mp.x > 0 && mp.x < W && mp.y > 0 && mp.y < H) {
-          const swayX = MOTION_OK ? Math.sin(k.time() * 2) * 2.5 : 0;
-          const swayY = MOTION_OK ? Math.cos(k.time() * 2.4) * 2.5 : 0;
-          reticle.pos.x += ((mp.x + swayX) - reticle.pos.x) * 0.2;
-          reticle.pos.y += ((mp.y + swayY) - reticle.pos.y) * 0.2;
-          return;
-        }
-      }
-      // Touch screen or resting center-screen
-      const restSwayX = MOTION_OK ? Math.sin(k.time() * 1.3) * 8 : 0;
-      const restSwayY = MOTION_OK ? Math.cos(k.time() * 1.7) * 5 : 0;
-      reticle.pos.x = W / 2 + restSwayX;
-      reticle.pos.y = 260 + restSwayY;
-    });
+    const hint = k.add([k.text("", { size: 18, width: 560, align: "center" }), k.pos(W / 2, 78), k.anchor("center"), k.color(...PALETTE.cloud), k.z(52), k.opacity(1)]);
+    const hintBack = panel(0, 62, 10, 32);
+    function say(text) {
+      hint.text = text;
+      hint.hidden = hintBack.hidden = !text;
+      hintBack.width = hint.width > 0 && text ? Math.min(600, text.length * 11 + 28) : 10;
+      hintBack.pos.x = (W - hintBack.width) / 2;
+    }
+    say(`${isDesktopPointer() ? "Click" : "Tap"} an animal to shoot`);
 
-    // ── Title & HUD overlay ──
-    backingFor3D(k, { x: W / 2 - 170, y: 14, w: 340, h: 112, z: 51 });
-    k.add([
-      k.text("HUNTING", { size: 32 }),
-      k.pos(W / 2, 40),
-      k.anchor("center"),
-      k.color(...PALETTE.flowerGold),
-      k.z(52),
-    ]);
-
-    // Ammo count
-    const ammo = engine.supplies?.ammo || 0;
-    const ammoText = k.add([
-      k.text(`Ammunition: ${ammo} rounds`, { size: 16 }),
-      k.pos(W / 2, 78),
-      k.anchor("center"),
-      k.color(...PALETTE.cloud),
-      k.z(52),
-    ]);
-
-    // Results text (hidden initially)
-    const resultsObj = k.add([
-      k.text("", { size: 18, width: W - 80, align: "center" }),
-      k.pos(W / 2, 260),
-      k.anchor("center"),
-      k.color(...PALETTE.flowerGold),
-      k.z(52),
-    ]);
-
-    backingFor3D(k, { x: 30, y: 226, w: W - 60, h: 68, z: 51, when: () => !!resultsObj.text });
-
-    const instructObj = k.add([
-      k.text("Choose how many rounds to spend:", { size: 14 }),
-      k.pos(W / 2, 108),
-      k.anchor("center"),
-      k.color(...PALETTE.canvasMid),
-      k.z(52),
-    ]);
-
-    // Buttons — parens not brackets: kaplay's styled-text parser treats
-    // `[1]` as an unclosed style tag (`[name]...[/name]`) and throws.
-    // Matches landmark.js.
-    const options = [
-      { label: "(1) Quick (5)", key: "1", ammo: 5 },
-      { label: "(2) Careful (10)", key: "2", ammo: 10 },
-      { label: "(3) Volley (20)", key: "3", ammo: 20 },
-      { label: "(0) Cancel", key: "0", ammo: 0 },
-    ];
-
-    const btnW = 134;
-    const btnH = 34;
-    const btnGap = 10;
-    const totalW = options.length * btnW + (options.length - 1) * btnGap;
-    const startX = (W - totalW) / 2;
-    const btnY = 150;
-
-    let hunting = false;
-    let huntDone = false;
-    const btnObjs = [];
-
-    options.forEach((opt, i) => {
-      const bx = startX + i * (btnW + btnGap);
-      const disabled = opt.ammo > ammo && opt.ammo > 0;
-      const btnColor = opt.ammo === 0 ? PALETTE.hpRed : disabled ? PALETTE.stone : PALETTE.hpGreen;
-
-      // Shared by key + tap so hunting is reachable without a keyboard
-      // (IMPROVEMENT_ROADMAP §1.1).
-      const choose = () => {
-        if (hunting || huntDone) return;
-
-        if (opt.ammo === 0) {
-          // Cancel
-          engine.resumeAdvance();
-          engine.transition("TRAVEL");
-          return;
-        }
-
-        if (disabled) return;
-
-        hunting = true;
-        instructObj.text = "Hunting...";
-
-        window.audio?.sting("gunshot");
-        juice.minor({ intensity: 3 + k.rand(0, 1) });
-        if (MOTION_OK) {
-          spawnShotBurst(bx + btnW / 2, btnY);
-          spawnShotBurst(reticle.pos.x, reticle.pos.y);
-        }
-
-        // Have wildlife scatter/flee upon gunshot
-        for (const animal of wildlife) {
-          if (animal.scatter) animal.scatter();
-        }
-
-        // Dim buttons during hunt submission
-        for (const b of btnObjs) {
-          b.bg.opacity = 0.3;
-        }
-
-        engine.submitHunt(opt.ammo);
+    // ── Buttons ── big enough for a thumb at any window size.
+    const buttons = [];
+    function button(text, place, onPress, { color = PALETTE.hpGreen, keys = [] } = {}) {
+      const bg = k.add([k.rect(10, 10, { radius: 8 }), k.pos(0, 0), k.color(...color), k.outline(2, k.rgb(...PALETTE.outline)), k.opacity(0.94), k.area(), k.z(60), "hunt-button"]);
+      const words = label(text, 0, 0, 20, "center", 61);
+      const b = {
+        bg, words,
+        // A shot this near the edge of a button was meant for the button.
+        covers: (x, y) => { const m = 10 * framePerPixel(); return !bg.hidden && x > bg.pos.x - m && x < bg.pos.x + bg.width + m && y > bg.pos.y - m && y < bg.pos.y + bg.height + m; },
+        lay() {
+          const h = Math.max(46, 46 * framePerPixel());
+          bg.width = Math.max(place.w || 0, words.text.length * 12.5 + 34, h * 1.7);
+          bg.height = h;
+          bg.pos = place.at(bg.width, h);
+          words.pos = k.vec2(bg.pos.x + bg.width / 2, bg.pos.y + h / 2 + 1);
+        },
+        show(on) { bg.hidden = words.hidden = bg.paused = !on; },
+        name(next) { if (words.text !== next) { words.text = next; b.lay(); } },
       };
+      const press = () => { if (!bg.hidden) onPress(); };
+      bg.onClick(press);
+      for (const key of keys) k.onKeyPress(key, press);
+      b.lay();
+      buttons.push(b);
+      return b;
+    }
+    const corner = { at: (w, h) => k.vec2(W - w - 8, H - h - 8) };
+    const doneButton = button("Leave", corner, () => {
+      if (stage !== "hunt") return;
+      if (field.shots.length === 0) leave(); // nothing fired: no rounds, no day, nothing to send
+      else field.stop();
+    }, { color: PALETTE.stone, keys: ["escape"] });
 
-      const bg = k.add([
-        k.rect(btnW, btnH, { radius: 4 }),
-        k.pos(bx, btnY),
-        k.color(...btnColor),
-        k.outline(1.5, k.rgb(...PALETTE.outline)),
-        k.opacity(0.88),
-        k.area(),
-        k.z(52),
-      ]);
-      bg.onClick(choose);
-      const txt = k.add([
-        k.text(opt.label, { size: 12 }),
-        k.pos(bx + btnW / 2, btnY + btnH / 2),
-        k.anchor("center"),
-        k.color(...PALETTE.cloud),
-        k.z(53),
-      ]);
-      btnObjs.push({ bg, txt });
+    // The results sit at the top, clear of the fallen animals.
+    const PANEL = { x: 60, y: 62, w: 520, h: 132 };
+    const board = panel(PANEL.x, PANEL.y, PANEL.w, PANEL.h, 56, 0.88);
+    const title = k.add([k.text("", { size: 24, width: PANEL.w - 30, align: "center" }), k.pos(W / 2, PANEL.y + 32), k.anchor("center"), k.color(...PALETTE.flowerGold), k.z(57)]);
+    const body = k.add([k.text("", { size: 18, width: PANEL.w - 20, align: "center", lineSpacing: 6 }), k.pos(W / 2, PANEL.y + 86), k.anchor("center"), k.color(...PALETTE.cloud), k.z(57)]);
+    const under = { w: 190, at: (w) => k.vec2((W - w) / 2, PANEL.y + PANEL.h + 10) };
+    const goOn = button("Continue", under, () => {
+      // A last tap at an animal must not close the results before they are read.
+      if (k.time() - since > 1) leave();
+    }, { keys: ["enter", "c"] });
+    const again = button("Try again", { w: 170, at: (w) => k.vec2(W / 2 - w - 6, PANEL.y + PANEL.h + 10) }, () => { if (k.time() - since > 0.4) send(); }, { keys: ["enter", "t"] });
+    const giveUp = button("Leave it", { w: 170, at: () => k.vec2(W / 2 + 6, PANEL.y + PANEL.h + 10) }, () => { if (k.time() - since > 0.4) leave(); }, { color: PALETTE.stone, keys: ["escape"] });
+    function showBoard(head, text, ...which) {
+      board.hidden = title.hidden = body.hidden = !head;
+      title.text = head;
+      body.text = text;
+      for (const b of [goOn, again, giveUp]) b.show(which.includes(b));
+    }
+    showBoard("", "");
 
-      k.onKeyPress(opt.key, choose);
-    });
-
-    // Listen for hunt results
-    const onResults = (results) => {
-      hunting = false;
-      huntDone = true;
-
-      const foodGained = results?.food_gained || 0;
-      const shotsUsed = results?.shots || 0;
-      const narrative = results?.narrative || "";
-      if (foodGained > 0) window.audio?.sting("good");
-
-      let resultText = narrative || `You used ${shotsUsed} rounds and got ${foodGained} lbs of food.`;
-      resultsObj.text = resultText;
-      instructObj.text = "Press ENTER, (C), or tap to continue";
-      ammoText.text = `Ammunition: ${(engine.supplies?.ammo || 0)} rounds`;
-
-      for (const b of btnObjs) {
-        b.bg.opacity = 0;
-        b.txt.opacity = 0;
-      }
-    };
-    engine.on("huntResults", onResults);
-    k.onSceneLeave(() => engine.off("huntResults", onResults));
-
-    // Continue once a hunt resolved — key or tap (IMPROVEMENT_ROADMAP §1.1).
-    const continueAfterHunt = () => {
-      if (!huntDone) return;
+    function leave() {
+      if (stage === "left") return;
+      enter("left");
       engine.resumeAdvance();
       engine.transition("TRAVEL");
-    };
-    k.onKeyPress("enter", continueAfterHunt);
-    k.onKeyPress("c", continueAfterHunt);
-    k.onKeyPress("space", continueAfterHunt);
-    k.onClick(continueAfterHunt);
+    }
 
-    // Error recovery
-    const onError = ({ message }) => {
-      hunting = false; // Re-enable options
-      instructObj.text = message || 'Hunt failed. Try again.';
-      for (const b of btnObjs) {
-        b.bg.opacity = 0.88;
+    function send() {
+      enter("sending");
+      showBoard("", "");
+      say("Bringing in the meat…");
+      engine.submitHunt(field.shots, signed);
+    }
+
+    // ── Shooting ──
+    let marksman = isDesktopPointer(); // a sight that stays: a mouse or the arrow keys
+    let shotAt = -9;
+    const floats = [];
+    function floatText(text, x, y, color = PALETTE.goldBright) {
+      const at = k.vec2(Math.min(570, Math.max(70, x)), Math.max(112, y));
+      const dark = k.add([k.text(text, { size: 24 }), k.pos(at.add(2, 2)), k.anchor("center"), k.color(...PALETTE.outline), k.opacity(1), k.z(55)]);
+      const o = k.add([k.text(text, { size: 24 }), k.pos(at), k.anchor("center"), k.color(...color), k.opacity(1), k.z(56)]);
+      floats.push({ both: [dark, o], born: k.time() });
+    }
+
+    // The rifle's own smoke, at the foot of the frame.
+    function smoke() {
+      if (!MOTION_OK) return;
+      for (let i = 0; i < 5; i++) {
+        const puff = k.add([k.circle(12 + i * 4), k.pos(W / 2 + (i - 2) * 16, H - 6), k.anchor("center"), k.color(...PALETTE.cloud), k.opacity(0.34), k.z(47)]);
+        puff.onUpdate(() => {
+          puff.pos.y -= (46 + i * 9) * k.dt();
+          puff.radius += 22 * k.dt();
+          puff.opacity -= 0.5 * k.dt();
+          if (puff.opacity <= 0) puff.destroy();
+        });
       }
+    }
+
+    function shoot(x, y) {
+      if (stage !== "hunt") return;
+      sight.aim(x, y);
+      const shot = field.fire(x, y, framePerPixel());
+      if (!shot.fired) { window.audio?.sting("reload"); return; }
+      shotAt = k.time();
+      window.audio?.sting("gunshot");
+      juice.minor({ intensity: 2.5 });
+      smoke();
+      if (field.shots.length === 1) { say(""); doneButton.name("Done"); }
+      if (shot.hit) {
+        window.audio?.sting("hit");
+        if (shot.killed) floatText(`+${shot.food} lb`, x, y - 34);
+        else floatText("Hit! One more", x, y - 34, PALETTE.cloud);
+      }
+    }
+
+    k.onClick(() => {
+      if (stage !== "hunt") return;
+      const p = k.mousePos();
+      if (buttons.some((b) => b.covers(p.x, p.y))) return;
+      if (!threeActive() && (p.x < 0 || p.x > W)) return; // the 2D meadow ends with the frame
+      shoot(p.x, p.y);
+    });
+    k.onMouseMove((p) => {
+      if (!isDesktopPointer()) return;
+      marksman = true;
+      sight.aim(p.x, p.y);
+    });
+    // By keyboard: arrows aim, space shoots.
+    const AIM = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] };
+    for (const [key, [dx, dy]] of Object.entries(AIM)) {
+      k.onKeyDown(key, () => {
+        if (stage !== "hunt") return;
+        marksman = true;
+        const by = 300 * k.dt(), side = (window.innerWidth * framePerPixel() - W) / 2;
+        sight.aim(Math.min(W + side, Math.max(-side, sight.at.x + dx * by)), Math.min(H, Math.max(60, sight.at.y + dy * by)));
+      });
+    }
+    k.onKeyPress("space", () => { marksman = true; shoot(sight.at.x, sight.at.y); });
+
+    // ── Every frame ──
+    let wasOver = false, shaped = "";
+    k.onUpdate(() => {
+      const now = k.time();
+      const in3D = threeActive(), shape = `${window.innerWidth}x${window.innerHeight}:${in3D}`;
+      if (shape !== shaped) {
+        shaped = shape;
+        field.setAspect(in3D ? window.innerWidth / window.innerHeight : W / H);
+        for (const b of buttons) b.lay();
+        sight.aim(sight.at.x, sight.at.y);
+      }
+      field.step(k.dt() * 1000);
+      animals2D(!in3D);
+
+      roundsText.text = `${field.roundsLeft} round${field.roundsLeft === 1 ? "" : "s"}`;
+      meatText.text = `${field.score.food_gained} lb meat`;
+      const left = field.timeLeft / (field.timeLeft + field.clock);
+      light.width = Math.max(1, BAR.w * left);
+      sunDisc.pos.x = BAR.x + BAR.w * left;
+      if (left < 0.25) light.color = k.rgb(...PALETTE.hpRed);
+
+      sight.load(field.loaded);
+      sight.show(stage === "hunt" && (marksman || now - shotAt < 1.7));
+
+      for (let i = floats.length - 1; i >= 0; i--) {
+        const { both, born } = floats[i], t = (now - born) / 1.3;
+        for (const o of both) {
+          if (MOTION_OK) o.pos.y -= 26 * k.dt();
+          o.opacity = Math.min(1, 2 - 2 * t);
+          if (t >= 1) o.destroy();
+        }
+        if (t >= 1) floats.splice(i, 1);
+      }
+
+      if (field.over && !wasOver) {
+        wasOver = true;
+        doneButton.show(false);
+        if (field.shots.length === 0) {
+          enter("done");
+          showBoard("You held your fire", "No rounds used, and no day lost.", goOn);
+        } else {
+          enter("ending");
+          say(ENDINGS[field.why]);
+        }
+      }
+      // Let the last animal fall before the meat is counted.
+      if (stage === "ending" && now - since > 0.9) send();
+    });
+
+    const onResults = (results) => {
+      if (stage !== "sending") return;
+      enter("done");
+      say("");
+      const food = results?.food_gained || 0, used = results?.shots || field.shots.length, left = engine.supplies?.ammo || 0;
+      if (food > 0) window.audio?.sting("good");
+      const bag = bagText(results?.hits);
+      showBoard(
+        food > 0 ? `You brought back ${food} lb of meat` : "No meat this time",
+        `${bag ? `${bag[0].toUpperCase()}${bag.slice(1)}. ` : ""}${used} round${used === 1 ? "" : "s"} used, ${left} left.\nThe hunt took a day.`,
+        goOn,
+      );
     };
-    engine.on('error', onError);
-    k.onSceneLeave(() => engine.off('error', onError));
+    // The shots are kept: the same ones can be sent again and count the same.
+    const onFailed = ({ status } = {}) => {
+      if (stage !== "sending") return;
+      enter("failed");
+      say("");
+      if (status >= 400 && status < 500 && status !== 408 && status !== 429) { // a no, not a dropped line
+        showBoard("This hunt could not be counted", "You keep your rounds and lose no day.", goOn);
+        return;
+      }
+      showBoard("The meat is not counted yet", "The connection dropped. Your shots are saved.\nLeaving loses the meat but costs nothing.", again, giveUp);
+    };
+    engine.on("huntResults", onResults);
+    engine.on("huntFailed", onFailed);
+    k.onSceneLeave(() => { engine.off("huntResults", onResults); engine.off("huntFailed", onFailed); });
   });
 }

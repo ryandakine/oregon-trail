@@ -36,7 +36,8 @@ import { createVfx } from './vfx.mjs';
 import { createRiver, createBankDressing, ftToWorld } from './water.mjs';
 import { createCampfire, createCampDressing } from './camp.mjs';
 import { createLandmark } from './landmarks.mjs';
-import { createDeer, createBison } from './fauna.mjs';
+import { createGame } from './game-animals.mjs';
+import { EYE, createField } from '../lib/hunt-field.mjs';
 import { createTombstone } from './markers.mjs';
 import { createTrailAudio } from '../lib/audio.mjs';
 import { renderPlan, noteFallback } from '../render-mode.mjs';
@@ -456,43 +457,55 @@ export function initThree(engine) {
     moving = !REDUCED_MOTION;
   }
 
-  // ── Hunting (M7): grazing game scattered across the meadow ahead. ──
-  let hunting = null; // { animals: [{a, x, z, phase}] }
+  // ── Hunting: a level meadow and the animals of a hunt field on it. ──
+  // lib/hunt-field.mjs decides where every animal is and what a shot hits, from
+  // a hunter's eye that never moves. The camera sits on that same eye, so what
+  // the player sees under a finger is what the field finds there. This only
+  // draws: the 2D scene steps the field.
+  let sharp = false, sharpAllowed = true; // setSharp()
+  let hunting = null; // { field, y, seen, right: [x, z] }
+  let quietMeadow = null; // for a screen opened with no hunt behind it
+  const huntField = () => engine?.hunt?.field || (quietMeadow ||= createField());
+  // World position of a spot in the field: `u` metres right, `d` metres ahead.
+  function onMeadow(u, d) {
+    const { cam } = PRESETS.hunting, [rx, rz] = hunting.right; // ahead is (rz, -rx)
+    return [cam[0] + d * rz + u * rx, hunting.y, cam[2] - d * rx + u * rz];
+  }
   function enterHunting() {
     if (hunting) exitHunting();
     moving = false;
-    const animals = [];
-    // Deterministic scatter ahead-and-left of the halted wagon (the hunting
-    // grounds), placed at absolute world positions so they sit on the terrain.
-    const placements = [
-      { kind: 'deer', x: -6, z: -17.5, pose: 'graze', tint: 0 },
-      { kind: 'deer', x: 3, z: -22.5, pose: 'graze', tint: 0.5 },
-      { kind: 'deer', x: -11, z: -25.5, pose: 'alert', tint: 1 },
-      { kind: 'bison', x: 9, z: -28.5, pose: 'graze', tint: 0 },
-    ];
-    for (const p of placements) {
-      const a = p.kind === 'bison' ? createBison({ tint: p.tint }) : createDeer({ tint: p.tint });
-      const absZ = scrollZ + p.z;
-      a.group.position.set(p.x, terrain.heightAt(p.x, absZ), p.z);
-      a.group.rotation.y = p.x < 0 ? 0.6 : -0.5; // quartered toward the trail
-      if (a.setPose) a.setPose(p.pose);
-      if (tier === 'low') bakeAnimalShadow(a, p.kind);
-      scene.add(a.group);
-      animals.push({ a, kind: p.kind, phase: (p.x + p.z) * 0.1 });
-    }
-    hunting = { animals };
+    const { cam, look } = PRESETS.hunting;
+    const hx = look[0] - cam[0], hz = look[2] - cam[2], reach = Math.hypot(hx, hz);
+    const y = terrain.heightAt(terrain.trailXAt(scrollZ), scrollZ);
+    hunting = { field: null, y, seen: 0, right: [-hz / reach, hx / reach] };
+    const [x, , z] = onMeadow(0, 13);
+    terrain.setFlatPad({ absZ: scrollZ + z, x, radius: 46, y, meadow: true });
+    grass.invalidate();
+    // Nothing tall between the hunter and the farthest animal.
+    scenery.setClearing([{ x, absZ: scrollZ + z, radius: 21 }]);
+    setSharp(true);
   }
-  // Low tier: one baked blob each instead of a second (shadow) pass over every
-  // part. Four animals were 140 of this screen's draw calls.
-  function bakeAnimalShadow(a, kind) {
-    a.group.traverse((o) => { o.castShadow = false; });
-    const blob = kind === 'bison' ? createContactShadow(3.0, 1.5, 0.38) : createContactShadow(1.9, 0.9, 0.36);
-    blob.position.y = 0.05;
-    a.group.add(blob);
+  function poseHunting() {
+    const field = huntField();
+    if (field !== hunting.field) { game.clear(); hunting.field = field; hunting.seen = field.marks.at(-1)?.n || 0; }
+    game.show(field, onMeadow, Math.atan2(-hunting.right[1], hunting.right[0]));
+  }
+  // Dirt, or a puff off the hide, where each new shot landed.
+  function dustShots() {
+    for (const m of hunting.field.marks) {
+      if (m.n <= hunting.seen) continue;
+      hunting.seen = m.n;
+      const [x, y, z] = onMeadow(m.u, m.d);
+      vfx.shotDust(x, y + m.y, z, m.hit ? 0.6 : 1);
+    }
   }
   function exitHunting() {
     if (!hunting) return;
-    for (const { a } of hunting.animals) { scene.remove(a.group); a.dispose(); }
+    game.clear();
+    terrain.setFlatPad(null);
+    grass.invalidate();
+    scenery.setClearing([]);
+    setSharp(false);
     hunting = null;
     moving = !REDUCED_MOTION;
   }
@@ -692,6 +705,13 @@ export function initThree(engine) {
   for (const w of walkers) caravan.add(w.group);
   adopt('pioneer', 'pioneer-man', walkers[0]);
   adopt('pioneer', 'pioneer-woman', walkers[1]);
+
+  // The animals of the hunt, one draw call each (two or three with ink and shadow).
+  const game = createGame({ shadow: HIGH, ink: HIGH });
+  scene.add(game.group);
+  adopt('deer', 'deer', game.slot('deer'));
+  adopt('bison', 'bison', game.slot('buffalo'));
+  adopt('rabbit', 'rabbit', game.slot('rabbit'));
 
   // Baked contact shadow under the wagon (cheap AO, §5a #2), leaning with it.
   // Oxen and walkers carry their own.
@@ -893,11 +913,11 @@ export function initThree(engine) {
     // Intimate, just over seated eye level: the fire circle, the whole wagon
     // behind it and stars above (§5a). The fire is the only warm light.
     night: { t: 0.005, fov: 40, cam: [-9.5, 2.6, 6.5], look: [-1.6, 1.5, 0.4], fog: [16, 90], lantern: 6 },
-    // Hunting: open meadow, camera across the open ground at the grazing
-    // game (deer/bison sit at z -17..-29), low and wide. It stands level with the
-    // ox heads, wherever the trail sways, so none of the caravan hangs in at the
-    // edge of even a very wide window.
-    hunting: { t: null, fov: 46, cam: [11, 3.0, -4.5], look: [1.3, 0.9, -22], fog: [60, 280], lantern: 3.2 },
+    // Hunting: the hunter's own eye, on the numbers the hunt field measures with
+    // (lib/hunt-field.mjs), looking out over a level meadow. It stands level with
+    // the ox heads, wherever the trail sways, so none of the caravan hangs in at
+    // the edge of even a very wide window. Only the heading counts from `look`.
+    hunting: { t: null, fov: EYE.fov, cam: [11, EYE.height, -4.5], look: [1.3, 0, -22], fog: [60, 280], lantern: 3.2 },
     // Death: grey and overcast (mood applied in pose()); the grave marker fills
     // the middle of the frame, the mourners stand to its left, and the wagon
     // waits back down the trail to its right. x counts from the trail, not from
@@ -1095,6 +1115,13 @@ export function initThree(engine) {
   function seatCamera(d) {
     const p = framing;
     if (p.fit) { seatOnCaravan(d); return; }
+    if (hunting) {
+      const [x, y, z] = onMeadow(0, 1);
+      camera.position.set(p.cam[0], y + EYE.height, p.cam[2]);
+      _look.set(x, y + EYE.height - Math.tan(THREE.MathUtils.degToRad(EYE.pitch)), z);
+      camera.lookAt(_look);
+      return;
+    }
     const side = death ? death.x : 0; // the grave is set out from the trail
     const lift = framingName === 'river'
       ? caravan.position.y
@@ -1103,13 +1130,7 @@ export function initThree(engine) {
     _look.set(p.look[0] + side, p.look[1] + lift, p.look[2]);
     // A wide river is set back further: look further out to keep it in frame.
     if (river) _look.z -= (river.setback - 9.5) * 0.5;
-    let raise = clearSightLine(d, _look);
-    if (hunting) for (const { a } of hunting.animals) {
-      _target.copy(a.group.position);
-      _target.y += 1; // the body, not the hooves in the grass
-      raise = Math.max(raise, clearSightLine(d, _target));
-    }
-    camera.position.y += raise;
+    camera.position.y += clearSightLine(d, _look);
     camera.lookAt(_look);
   }
 
@@ -1167,6 +1188,8 @@ export function initThree(engine) {
       fogNear = baseFogNear * (1 - fogPull * 0.6);
       fogFar = baseFogFar * (1 - fogPull * 0.7);
     }
+    // However bad the storm, the farthest animal of a hunt can still be seen.
+    if (hunting) { fogNear = Math.max(fogNear, 22); fogFar = Math.max(fogFar, 140); }
     // The horror tier spends that same weather-adjusted far on an exponential
     // wall at half the distance instead of a linear ramp — so a dust storm still
     // collapses visibility, on top of the tier's own shrink, from one number.
@@ -1199,7 +1222,7 @@ export function initThree(engine) {
       river.water.setSky(scene.fog.color);
     }
     if (camp) camp.fire.setPhase(fxTime);
-    if (hunting) for (const { a, phase } of hunting.animals) a.setPhase(fxTime * 0.4 + phase);
+    if (hunting) poseHunting();
     if (gradePass) {
       const g = GRADE_TIERS[gradeTier];
       const u = gradePass.uniforms;
@@ -1276,8 +1299,20 @@ export function initThree(engine) {
     if (sampleTime < SAMPLE_SECS) return;
     const avgFps = sampleCount / sampleTime;
     sampleTime = 0; sampleCount = 0; // always re-arm the next window
+    if (sharp && avgFps < SHARP_FPS) { sharpAllowed = false; setSharp(false); rewarm(); return; }
     if (!fpsGate.recordWindow(avgFps)) return;
     if (tier === 'high') setTier('low'); else downgrade();
+  }
+
+  // The low tier draws one pixel for each CSS pixel, which leaves an animal 60
+  // pixels long a smudge on a phone. The hunt stands still and draws little, so
+  // it gets the screen's own sharpness, unless this phone turns out too slow.
+  const SHARP_FPS = 40;
+  function setSharp(on) {
+    on = on && sharpAllowed && tier === 'low' && (window.devicePixelRatio || 1) > 1;
+    if (on === sharp) return;
+    sharp = on;
+    renderer.setPixelRatio(on ? Math.min(window.devicePixelRatio, 1.75) : 1);
   }
 
   // Down only, while running: what the low tier never builds is switched off.
@@ -1299,7 +1334,8 @@ export function initThree(engine) {
     wagon.setOutline?.(false);
     team.setOutline?.(false);
     walkers.forEach((w) => w.setOutline?.(false));
-    if (hunting) for (const h of hunting.animals) bakeAnimalShadow(h.a, h.kind); // stepped down mid-hunt
+    game.setLook({ shadow: false, ink: false });
+    sharp = false;
     resize();
     rearmGate();
     console.warn(`3D stepped down to the low tier: sustained <${DOWNGRADE_FPS} fps.`);
@@ -1365,6 +1401,7 @@ export function initThree(engine) {
       const tip = camp.fire.group.localToWorld(camp.fire.firePos.clone());
       vfx.embers(tip.x, tip.y, tip.z);
     }
+    if (hunting) dustShots();
     vfx.update(dt);
     renderOnce();
   }
@@ -1401,6 +1438,9 @@ export function initThree(engine) {
     // The same for the ox team and the two walkers.
     get teamModel() { return team.model; },
     get walkerModels() { return walkers.map((w) => w.model); },
+    get gameModels() { return game.models; },
+    /** The field being drawn while a hunt is on, and the meadow's height. */
+    get hunt() { return hunting && { field: hunting.field, y: hunting.y }; },
     // Give up on 3D for this page load (the frame-rate gate calls the same
     // function). The 2D game carries on underneath.
     downgrade() { downgrade(); },
@@ -1447,7 +1487,7 @@ export function initThree(engine) {
       }
     },
     // Pin the world to scroll-distance d and render one frame synchronously.
-    // Pure function of (d, current preset) → identical pixels across runs
+    // Pure function of (d, current preset, the hunt's field) → identical pixels across runs
     // (fxTime is pinned to d too, so water phase is deterministic).
     freezeAt(d) { frozen = true; finishReseed(); scrollZ = d; fxTime = d; pose(d); return renderOnce(); },
     unfreeze() { frozen = false; },

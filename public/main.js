@@ -4,6 +4,7 @@ import { createHorrorFx } from "./lib/horror-fx.mjs";
 import { createTrailAudio } from "./lib/audio.mjs";
 import { preloadGameAssets } from "./lib/assets.mjs";
 import { createWaitLine } from "./lib/wait-line.mjs";
+import { createField } from "./lib/hunt-field.mjs";
 
 window.__ERRORS = [];
 window.addEventListener("error", (e) => window.__ERRORS.push({ msg: e.message, src: e.filename, line: e.lineno }));
@@ -129,7 +130,16 @@ engine.on("stateChange", ({ from, to, data }) => {
       audio.setScene(lmType === "fort" ? "fort" : "camp");
       break;
     }
-    case "HUNTING": audio.setScene("hunting"); break;
+    case "HUNTING":
+      audio.setScene("hunting");
+      // One field for the 2D scene (which runs it) and the 3D world (which draws
+      // it). Made here because 3D hears of the new screen before the scene opens.
+      // The herd hangs on the signed state, so the server finds the same animals.
+      engine.hunt = {
+        signed: engine.signedState,
+        field: createField({ signature: engine.signedState?.signature, rounds: engine.supplies?.ammo ?? undefined }),
+      };
+      break;
     case "ARRIVAL": audio.setScene("arrival"); break;
     case "EVENT":
     case "BITTER_PATH": audio.sting("event"); break;

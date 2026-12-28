@@ -488,6 +488,22 @@ export function createVfx() {
   }
 
   /**
+   * Dirt thrown up where a shot lands: up and out, and gone in half a second.
+   * @param {number} x,y,z  world-space point the shot struck
+   * @param {number} size   1 for bare ground; less for a hit
+   */
+  function shotDust(x, y, z, size = 1) {
+    const [dr, dg, db] = toSRGB01('dust');
+    for (let i = 0; i < 9; i++) {
+      const br = 0.6 + rng() * 0.35;
+      _c.setRGB(br * dr, br * dg, br * db);
+      _spawn(x + (rng() - 0.5) * 0.2, y + 0.05, z + (rng() - 0.5) * 0.2,
+        (rng() - 0.5) * 1.6 * size, (0.7 + rng() * 1.7) * size, (rng() - 0.5) * 1.2 * size,
+        _c, (0.2 + rng() * 0.24) * size, 0.45 + rng() * 0.4, 1.6, SPR.smoke, rng() * Math.PI * 2, 0.8);
+    }
+  }
+
+  /**
    * Campfire: 70% warm flame tongues (grav -0.4) + 30% smoke puffs (grav -0.25).
    * @param {number} x,y,z  world-space fire position (base of flames)
    */
@@ -595,6 +611,7 @@ export function createVfx() {
     reset,
     setWeather,
     wagonDust,
+    shotDust,
     embers,
     setViewport,
     dispose,

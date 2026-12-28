@@ -131,7 +131,7 @@ let _toonRampCache = null;
 
 /**
  * The single 4-step gradient ramp every MeshToonMaterial in the 3D layer
- * shares, so wagon / oxen / pioneers / fauna / landmarks all band on the same
+ * shares, so wagon / oxen / pioneers / game / landmarks all band on the same
  * value steps.  three reads only the red channel (getGradientIrradiance), so
  * this is a value LUT, not a color one — hue stays with each material.
  * NearestFilter gives hard bands; NoColorSpace keeps the steps where authored.
@@ -659,34 +659,6 @@ export function oxHideMaps() {
     repeat: 3.5,
   });
   return _oxHideCache;
-}
-
-// Deer hide — finer, tighter tan coat; less blotching than the oxen.
-let _deerHideCache = null;
-export function deerHideMaps() {
-  if (_deerHideCache) return _deerHideCache;
-  _deerHideCache = hideMaps(15, {
-    base: '#d2c9b8',
-    light: [246, 240, 222], dark: [166, 140, 108],
-    patches: 16, patchR: 15, patchAlpha: 0.34, darkBias: 0.5,
-    hairs: 1100, hairV: 158, hairSpread: 80, hairAlpha: 0.13, hairW: 0.9, hairLen: 4,
-    repeat: 2.5,
-  });
-  return _deerHideCache;
-}
-
-// Bison hide — long dark shag: heavier strokes, deeper blotches, harder normal.
-let _bisonHideCache = null;
-export function bisonHideMaps() {
-  if (_bisonHideCache) return _bisonHideCache;
-  _bisonHideCache = hideMaps(16, {
-    base: '#bfb4a4',
-    light: [216, 206, 188], dark: [112, 94, 74],
-    patches: 30, patchR: 24, patchAlpha: 0.60, darkBias: 0.38,
-    hairs: 1600, hairV: 132, hairSpread: 100, hairAlpha: 0.22, hairW: 1.6, hairLen: 9,
-    repeat: 2,
-  });
-  return _bisonHideCache;
 }
 
 // Homespun — coarse hand-loomed cloth for pioneer bodies. Wider, more irregular

@@ -74,7 +74,7 @@ function riverCarveAt(absZ) {
 // structures (forts, settlements) sit on level ground instead of clipping
 // through rolling hills. Same instance-state + immediate-rewrite pattern as
 // the river carve. null = no pad.
-let _flatPad = null; // { absZ, x, radius, y }
+let _flatPad = null; // { absZ, x, radius, y, meadow }
 
 function flatPadWeight(x, absZ) {
   if (!_flatPad) return 0;
@@ -1152,8 +1152,9 @@ export function createTerrain({ textures = null, biome = null } = {}) {
   }
 
   // Level the terrain inside a radius (for forts/settlements). null clears it.
+  // `meadow`: open ground that keeps its grass, cropped short (the hunt).
   function setFlatPad(p) {
-    _flatPad = p ? { absZ: p.absZ, x: p.x || 0, radius: p.radius, y: p.y } : null;
+    _flatPad = p ? { absZ: p.absZ, x: p.x || 0, radius: p.radius, y: p.y, meadow: !!p.meadow } : null;
     rewriteAll();
   }
 
@@ -1173,7 +1174,12 @@ export function createTerrain({ textures = null, biome = null } = {}) {
   /** Flatten-pad weight at (x, absZ), 0..1 (0 = no pad). Scatter systems use
    *  this to keep grass off the leveled ground under a fort/settlement. */
   function padWeightAt(x, absZ) {
-    return flatPadWeight(x, absZ);
+    return _flatPad?.meadow ? 0 : flatPadWeight(x, absZ);
+  }
+
+  /** The same for a pad that is a meadow: growth stays there, but low. */
+  function meadowAt(x, absZ) {
+    return _flatPad?.meadow ? flatPadWeight(x, absZ) : 0;
   }
 
   // ── Dispose ──
@@ -1209,6 +1215,7 @@ export function createTerrain({ textures = null, biome = null } = {}) {
     heightAt,
     carveDepthAt,
     padWeightAt,
+    meadowAt,
     trailXAt,  // re-export for integrator (wagon/oxen placement)
     dispose,
   };

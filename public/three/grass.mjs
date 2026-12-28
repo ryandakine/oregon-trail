@@ -154,7 +154,8 @@ export function createGrass({ terrain, tuftTexture, count = 2400 } = {}) {
         // Keep grass off leveled structure pads (fort/settlement footprints).
         if (terrain.padWeightAt && terrain.padWeightAt(x, absZ) > 0.35) continue;
         const y = terrain.heightAt(x, absZ) - 0.04; // sink the base
-        const s = 0.5 + hash2(gx, gz, 44) * 0.55; // 0.5-1.05u — knee height, not waist
+        // 0.5-1.05u — knee height, not waist; less than half that on a meadow.
+        const s = (0.5 + hash2(gx, gz, 44) * 0.55) * (1 - 0.58 * (terrain.meadowAt ? terrain.meadowAt(x, absZ) : 0));
         pos.set(x, y, lz);
         quat.setFromAxisAngle(Y_AXIS, hash2(gx, gz, 45) * Math.PI);
         scl.set(s, s * (0.8 + hash2(gx, gz, 46) * 0.35), s);

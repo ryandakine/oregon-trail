@@ -34,6 +34,8 @@ const STATIC_ASSETS = [
   '/lib/wait-line.mjs',
   '/lib/hunt-plan.mjs',
   '/lib/hunt-field.mjs',
+  '/lib/hunt-sight.mjs',
+  '/lib/game-sprites.mjs',
 ];
 const OPTIONAL_ASSETS = [
   '/lib/palette.mjs', // draw.mjs re-exports; must load before draw offline
@@ -64,7 +66,8 @@ const OPTIONAL_ASSETS = [
   // visit, never the install. test/frontend/sw-3d-files.test.ts keeps the list
   // in step with the folders. The 2D backup's paintings (/assets/overland/*)
   // are not listed: the fetch handler below stores them if they are ever asked
-  // for, so a 3D player never downloads them.
+  // for, so a 3D player never downloads them. The same goes for the 2D hunt's
+  // pictures (/assets/game/*).
   '/vendor/three/three.module.js',
   '/vendor/three/jsm/loaders/GLTFLoader.js',
   '/vendor/three/jsm/postprocessing/EffectComposer.js',
@@ -82,8 +85,8 @@ const OPTIONAL_ASSETS = [
   '/lib/audio.mjs',
   '/three/bootstrap.mjs',
   '/three/camp.mjs',
-  '/three/fauna.mjs',
   '/three/fps-gate.mjs',
+  '/three/game-animals.mjs',
   '/three/grass.mjs',
   '/three/hero-models.mjs',
   '/three/landmarks.mjs',
@@ -100,6 +103,9 @@ const OPTIONAL_ASSETS = [
   '/assets/models/ox.glb',
   '/assets/models/pioneer-man.glb',
   '/assets/models/pioneer-woman.glb',
+  '/assets/models/deer.glb',
+  '/assets/models/bison.glb',
+  '/assets/models/rabbit.glb',
 ];
 
 // Skip the browser's own HTTP cache. /lib/* was once served as immutable for a

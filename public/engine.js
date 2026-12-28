@@ -1388,7 +1388,7 @@ class GameEngine {
     } catch (e) {
       if (!this._mine(lock)) return;
       this._release(lock);
-      this.emit('huntFailed', { message: e.message });
+      this.emit('huntFailed', { message: e.message, status: e.status });
     }
   }
 
