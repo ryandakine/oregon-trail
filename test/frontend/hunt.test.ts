@@ -37,7 +37,15 @@ async function serveHunts(page: Page, sent: Any[], fail: { times: number; status
   });
 }
 
+// Drawn in software a tap can take a second to arrive, longer than the moment the
+// hunt gives a tap that was meant for the screen before. Those cases stop its clock.
+const holdClock = (page: Page) => page.evaluate(() => { const at = performance.now(); performance.now = () => at; });
+const freeClock = (page: Page) => page.evaluate(() => { delete (performance as Any).now; });
+/** Let the game draw: what a tap did shows a frame or two later. */
+const frames = (page: Page, n = 3) => page.evaluate((m) => new Promise<void>((done) => { const f = () => (m-- > 0 ? requestAnimationFrame(f) : done()); f(); }), n);
+
 async function openHunt(page: Page, { ammo = 48, signature = "b", miles = 100, settle = true } = {}) {
+  if (!settle) await holdClock(page);
   await page.evaluate(([state, sig]) => {
     const e = window.engine as Any;
     if (e.state === "HUNTING") e.transition("TITLE");
@@ -123,15 +131,21 @@ for (const mode of ["2D backup", "3D"] as const) {
       const done = (await button(page, "Done"))!;
       expect(Math.min(done.w, done.h)).toBeGreaterThanOrEqual(44); // a thumb
       await page.touchscreen.tap(done.x, done.y);
-      await sees(page, `You brought back ${food} lb of meat`);
+      await page.waitForFunction((t) => {
+        if (!(window.k as Any).get("*").some((o: Any) => !o.hidden && o.text === t)) return false;
+        const at = performance.now(); // holdClock, in the frame that shows them
+        performance.now = () => at;
+        return true;
+      }, `You brought back ${food} lb of meat`, { timeout: 15000 });
       expect(sent).toHaveLength(1);
       expect(sent[0]).toMatchObject({ ammo_spent: 3, signed_state: { signature: "b" } });
       expect(sent[0].shots).toHaveLength(3);
       // A tap still meant for an animal does not close the results.
       const go = (await button(page, "Continue"))!;
       await page.touchscreen.tap(go.x, go.y);
-      await page.waitForTimeout(100);
+      await frames(page);
       expect(await page.evaluate(() => (window.engine as Any).state)).toBe("HUNTING");
+      await freeClock(page);
       await page.waitForTimeout(1100);
       await page.touchscreen.tap(go.x, go.y);
       await page.waitForFunction(() => (window.engine as Any).state === "TRAVEL" && (window.engine as Any).hunt === null, null, { timeout: 5000 });
@@ -146,7 +160,7 @@ for (const mode of ["2D backup", "3D"] as const) {
       const out = (await button(page, "Leave"))!;
       // Just outside the button is still the button, not a shot.
       await page.touchscreen.tap(out.x - out.w / 2 - 6, out.y);
-      await page.waitForTimeout(150);
+      await frames(page);
       expect((await field(page)).shots).toEqual([]);
       await page.touchscreen.tap(out.x, out.y);
       await page.waitForFunction(() => (window.engine as Any).state === "TRAVEL", null, { timeout: 5000 });
@@ -157,9 +171,10 @@ for (const mode of ["2D backup", "3D"] as const) {
     it("the second tap of a double tap on Hunt is not a shot", async () => {
       await openHunt(page, { settle: false });
       await page.touchscreen.tap(400, 250);
-      await page.waitForTimeout(200);
+      await frames(page);
       expect((await field(page)).shots).toEqual([]);
       expect(await texts(page)).toContain("Leave");
+      await freeClock(page);
     }, 40000);
 
     it("a dropped connection keeps the shots, and Try again sends the same ones", async () => {
@@ -201,7 +216,7 @@ for (const mode of ["2D backup", "3D"] as const) {
       it("a tap beside the drawn meadow costs nothing", async () => {
         await openHunt(page);
         await page.touchscreen.tap(20, PHONE.height / 2);
-        await page.waitForTimeout(250);
+        await frames(page);
         expect((await field(page)).shots).toHaveLength(0);
         await page.touchscreen.tap(PHONE.width / 2, PHONE.height / 2);
         await page.waitForFunction(() => (window.engine as Any).hunt.field.shots.length === 1, null, { timeout: 5000 });

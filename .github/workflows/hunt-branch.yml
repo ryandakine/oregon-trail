@@ -12,6 +12,7 @@ concurrency:
 
 jobs:
   pictures:
+    if: ${{ !contains(github.event.head_commit.message, '[hunt]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
@@ -53,6 +54,18 @@ jobs:
       - run: npm install --no-audit --no-fund
       - run: npx playwright install --with-deps chromium
       - run: npx serve public -l 8765 >/dev/null 2>&1 & sleep 4; OT_GPU=0 node scripts/deploy-smoke.mjs --url=http://localhost:8765
+  hunt-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    if: contains(github.event.head_commit.message, '[hunt]')
+    strategy: { fail-fast: false, matrix: { go: [1, 2, 3] } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm install --no-audit --no-fund
+      - run: npx playwright install --with-deps chromium
+      - run: npx vitest run test/frontend/hunt.test.ts
   tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
