@@ -57,15 +57,15 @@ const texts = (page: Page) => page.evaluate(() => (window.k as Any).get("*").fil
 const sees = (page: Page, text: string) => page.waitForFunction((t) => (window.k as Any).get("*").some((o: Any) => !o.hidden && o.text === t), text, { timeout: 15000 });
 /** Run the hunt on without waiting for it: software drawing is slow. */
 const skip = (page: Page, ms: number) => page.evaluate((m) => { const f = (window.engine as Any).hunt.field; for (let t = 0; t < m; t += 25) f.step(25); }, ms);
-/** Where an animal is on the page right now, in CSS pixels. `side`: one in the bars. */
-const target = (page: Page, side = false) => page.evaluate((beside) => {
+/** Where an animal is on the page right now, in CSS pixels. */
+const target = (page: Page) => page.evaluate(() => {
   const f = (window.engine as Any).hunt.field, s = Math.min(innerWidth / 640, innerHeight / 480);
   // One that is standing: drawn in software, a running one is gone between look and tap.
-  const clear = f.animals.filter((a: Any) => a.state === "in" && (beside || a.speed < 0.2)).map((a: Any) => ({ id: a.id, kind: a.kind, ...f.boxOf(a) }))
+  const clear = f.animals.filter((a: Any) => a.state === "in" && a.speed < 0.2).map((a: Any) => ({ id: a.id, kind: a.kind, ...f.boxOf(a) }))
     .map((b: Any) => ({ ...b, px: innerWidth / 2 + (b.x - 320) * s, py: innerHeight / 2 + (b.y - 240) * s }))
-    .filter((b: Any) => b.px > 12 && b.px < innerWidth - 12 && (beside ? Math.abs(b.x - 320) > 335 : Math.abs(b.x - 320) < 190));
+    .filter((b: Any) => b.px > 12 && b.px < innerWidth - 12 && Math.abs(b.x - 320) < 190);
   return clear[0] ?? null;
-}, side);
+});
 const button = (page: Page, label: string) => page.evaluate((l) => {
   const s = Math.min(innerWidth / 640, innerHeight / 480);
   const all = (window.k as Any).get("*") as Any[];
@@ -196,20 +196,26 @@ for (const mode of ["2D backup", "3D"] as const) {
     if (mode === "2D backup") return;
 
     it("an animal in the bar beside the game's frame can be shot too", async () => {
-      let hit = false;
-      for (const signature of ["b", "c", "d", "e"]) {
-        await openHunt(page, { signature });
-        for (let i = 0; i < 60 && !hit; i++) {
-          const a = await target(page, true);
-          if (!a) { await skip(page, 250); if ((await field(page)).over) break; continue; }
-          await page.touchscreen.tap(a.px, a.py);
-          await page.waitForTimeout(150);
-          hit = (await field(page)).shots.at(-1)?.animal === a.id;
-          break;
+      await openHunt(page);
+      // The bars are where animals come in and run off, and drawn in software one
+      // is gone between look and tap: hold the meadow still for the shot.
+      const a = await page.evaluate(() => {
+        const f = (window.engine as Any).hunt.field, s = Math.min(innerWidth / 640, innerHeight / 480);
+        for (let t = 0; t < 30000 && !f.over; t += 25) {
+          f.step(25);
+          for (const x of f.animals) {
+            const b = f.boxOf(x), px = innerWidth / 2 + (b.x - 320) * s;
+            if (x.state !== "in" || Math.abs(b.x - 320) < 345 || px < 12 || px > innerWidth - 12) continue;
+            f.step = () => {};
+            return { id: x.id, px, py: innerHeight / 2 + (b.y - 240) * s };
+          }
         }
-        if (hit) break;
-      }
-      expect(hit).toBe(true);
+        return null;
+      });
+      expect(a).not.toBeNull();
+      await page.touchscreen.tap(a!.px, a!.py);
+      await page.waitForFunction(() => (window.engine as Any).hunt.field.shots.length === 1, null, { timeout: 10000 });
+      expect((await field(page)).shots[0].animal).toBe(a!.id);
     }, 90000);
 
     it("each animal stands on the screen where the field has it, at every window shape", async () => {
