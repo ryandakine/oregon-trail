@@ -2,7 +2,7 @@
 // the dark, then it brightens. Played on the real page (the ?test page has no
 // curtain) against the real Worker code.
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
-import { startHarness, type Harness } from "./harness";
+import { startHarness, sceneUp, type Harness } from "./harness";
 import { useLiveWorker } from "./live-worker";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -19,7 +19,7 @@ describe("the change from one screen to the next", () => {
   }, 40000);
   afterAll(async () => { await h?.stop(); });
 
-  const scene = (s: string) => h.page.waitForFunction((x) => (window as unknown as W).k?.getSceneName?.() === x, s, { timeout: 10000 });
+  const scene = (s: string) => sceneUp(h.page, s);
   const settled = () => h.page.waitForFunction(() => getComputedStyle(document.getElementById("curtain")!).opacity === "0", null, { timeout: 5000 });
   const start = async () => {
     await h.page.evaluate(async () => {
@@ -30,6 +30,21 @@ describe("the change from one screen to the next", () => {
     });
     await scene("travel");
   };
+
+  it("the opening screen is never covered", async () => {
+    const page = await h.page.context().newPage();
+    try {
+      await page.addInitScript(() => {
+        const w = window as any; w.__darkest = 0;
+        const watch = () => { const el = document.getElementById("curtain"); if (el && el.style.display !== "none") w.__darkest = 1; requestAnimationFrame(watch); };
+        watch();
+      });
+      await page.goto(`${h.url}/?gfx=off`, { waitUntil: "domcontentloaded" });
+      await sceneUp(page, "title", 10000);
+      await page.waitForTimeout(800);
+      expect(await page.evaluate(() => [!!document.getElementById("curtain"), (window as any).__darkest])).toEqual([true, 0]);
+    } finally { await page.close(); }
+  });
 
   it("never swaps the picture while the player can see it", async () => {
     await settled();
@@ -61,6 +76,11 @@ describe("the change from one screen to the next", () => {
     await scene("title");
     await settled();
     expect(await h.page.evaluate(() => (window as unknown as W).engine.state)).toBe("TITLE");
+  });
+
+  it("is out of the page when nothing is changing", async () => {
+    await settled();
+    await h.page.waitForFunction(() => document.getElementById("curtain")!.style.display === "none", null, { timeout: 3000 });
   });
 
   it("two changes close together arrive in order, and the page is uncovered", async () => {

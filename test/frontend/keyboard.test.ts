@@ -1,7 +1,7 @@
 // PRD OT-01: the whole game answers the keyboard, with no click first, after a
 // click, and after every screen change. Played against the real Worker code.
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
-import { startHarness, type Harness } from "./harness";
+import { startHarness, sceneUp, type Harness } from "./harness";
 import { useLiveWorker } from "./live-worker";
 import * as landmarkFx from "./fixtures/landmark";
 import * as riverFx from "./fixtures/river";
@@ -17,7 +17,7 @@ describe("keyboard on every screen", () => {
   const settle = () => h.page.waitForTimeout(320); // past the Enter guard on a new screen
   const state = () => h.page.evaluate(() => window.engine.state);
   const waitState = (s: string) => h.page.waitForFunction((x) => window.engine.state === x, s, { timeout: 8000 });
-  const waitScene = (s: string) => h.page.waitForFunction((x) => (window.k as unknown as Kap).getSceneName() === x, s, { timeout: 8000 });
+  const waitScene = (s: string) => sceneUp(h.page, s);
   // What the player sees marked: the ring on the canvas, or an outlined button.
   const marked = () => h.page.evaluate(() => {
     const rings = (window.k as unknown as Kap).get("focusRing").filter((r) => !r.hidden);

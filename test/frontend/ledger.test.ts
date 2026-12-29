@@ -2,7 +2,7 @@
 // with its cause, shown short on the result, and in full one tap away. Played
 // against the real Worker code.
 import { describe, it, expect, vi, beforeAll, afterAll } from "vitest";
-import { startHarness, type Harness } from "./harness";
+import { startHarness, sceneUp, type Harness } from "./harness";
 import { useLiveWorker } from "./live-worker";
 import historical from "../../worker/src/historical-context.json";
 
@@ -14,7 +14,7 @@ describe("ledger", () => {
   let h: Harness;
   let live: Awaited<ReturnType<typeof useLiveWorker>>;
   const press = async (key: string) => { await h.page.keyboard.press(key); await h.page.waitForTimeout(80); };
-  const waitScene = (s: string) => h.page.waitForFunction((x) => (window.k as unknown as Kap).getSceneName() === x, s, { timeout: 8000 });
+  const waitScene = (s: string) => sceneUp(h.page, s);
   const entries = () => h.page.evaluate(() => (window.engine as any).ledger as Entry[]);
   const engine = (body: string) => h.page.evaluate(`(async () => { const e = window.engine; ${body} })()`);
 

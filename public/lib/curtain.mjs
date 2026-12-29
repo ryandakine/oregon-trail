@@ -20,14 +20,24 @@ export function installCurtain(engine) {
   // A tap meant for the old screen must not reach anything.
   for (const ev of ["pointerdown", "mousedown", "touchstart", "click"]) el.addEventListener(ev, (e) => e.stopPropagation());
 
+  // Gone from the page while it is not needed: a clear sheet still costs drawing.
+  el.style.display = "none";
+  el.addEventListener("transitionend", () => { if (el.style.opacity === "0") el.style.display = "none"; });
+
   const fade = (to, ms) => { el.style.transition = `opacity ${ms}ms ease-in-out`; el.style.opacity = String(to); };
   const waiting = [];
+  let first = true;
 
   engine.curtain = (show) => {
+    // The opening screen comes up as the page loads. There is nothing to ease
+    // it from, and 3D starting up behind it would keep it dark for longer.
+    if (first) { first = false; show(); return; }
     waiting.push(show); // a second change while it is dimming follows the first
     if (waiting.length > 1) return;
     closeScreen(); // the old screen's keys stop now
     el.style.pointerEvents = "auto";
+    el.style.display = "block";
+    el.getBoundingClientRect(); // so the dimming starts from clear, not from hidden
     fade(1, DIM_MS);
     setTimeout(() => {
       try {

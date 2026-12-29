@@ -2,7 +2,7 @@
 // everything: travel, date, event timers, consumption, and answers on their way
 // from the server. Played against the real Worker code.
 import { describe, it, expect, beforeAll, afterAll, afterEach } from "vitest";
-import { startHarness, type Harness } from "./harness";
+import { startHarness, sceneUp, type Harness } from "./harness";
 import { useLiveWorker } from "./live-worker";
 import * as eventFx from "./fixtures/event";
 import * as riverFx from "./fixtures/river";
@@ -13,7 +13,7 @@ describe("pause stops everything", () => {
   let h: Harness;
   let live: Awaited<ReturnType<typeof useLiveWorker>>;
   const press = async (key: string) => { await h.page.keyboard.press(key); await h.page.waitForTimeout(80); };
-  const waitScene = (s: string) => h.page.waitForFunction((x) => (window.k as unknown as Kap).getSceneName() === x, s, { timeout: 8000 });
+  const waitScene = (s: string) => sceneUp(h.page, s);
   const advances = () => live.calls.filter((c) => c === "/api/advance").length;
   const snap = () => h.page.evaluate(() => {
     const e = window.engine;
