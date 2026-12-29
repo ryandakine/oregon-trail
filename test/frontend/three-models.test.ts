@@ -563,7 +563,7 @@ describe("hero models that do not load", () => {
           return { active: t.active, rolled, feet };
         });
         expect(s.active).toBe(true);
-        expect(s.rolled).toBeGreaterThan(0);
+        expect(s.rolled).toBeLessThan(0); // forward is -Z
         for (const f of s.feet) expect(Math.abs(f)).toBeLessThan(0.08);
         expect(await errorsOf(h)).toEqual([]);
         expect((await h.readStats()).pageErrors).toEqual([]);

@@ -273,7 +273,7 @@ describe("3D landmark, death and arrival screens", () => {
         }
       }
       expect(bad).toEqual([]);
-    }, 90000);
+    }, 180000); // 54 poses: a minute on a quick CI machine, 90 seconds and more on a slow one
 
   // The road is cut into the hills, and its near bank stood in front of the
   // walkers: chests in view, legs and skirt gone.

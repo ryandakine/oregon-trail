@@ -1,4 +1,5 @@
 import * as draw from "../lib/draw.mjs";
+import { openKeys } from "../lib/input.mjs";
 
 const MOTION_OK = !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
@@ -150,6 +151,7 @@ function paintScrims(k) {
 
 export default function register(k, engine) {
   k.scene("title", () => {
+    const keys = openKeys(k);
     const heroReady = !!window.__titleHeroReady;
 
     if (heroReady) {
@@ -261,6 +263,19 @@ export default function register(k, engine) {
       k.z(12),
     ]);
 
+    const buildText = k.add([
+      k.text(`build ${engine.build}`, { size: 10 }),
+      k.pos(628, 468),
+      k.anchor("topright"),
+      k.color(...META),
+      k.z(12),
+      "buildStamp",
+    ]);
+    k.onUpdate(() => {
+      const now = `build ${engine.build}`;
+      if (buildText.text !== now) buildText.text = now;
+    });
+
     function startFresh() {
       if (challenge) engine.activateChallenge(challengeId);
       engine.transition("PROFESSION");
@@ -271,6 +286,7 @@ export default function register(k, engine) {
     }
     function resumeRun() {
       engine.signedState = savedRun.signedState;
+      engine.resetLedger(savedRun.ledger, savedRun.ledgerShown);
       engine.profession = savedRun.profession;
       engine.leaderName = savedRun.leaderName;
       engine.memberNames = savedRun.memberNames;
@@ -287,17 +303,22 @@ export default function register(k, engine) {
       engine.transition(engine.getResumeScene());
     }
 
-    k.onKeyPress("enter", startFresh);
     enterBtn.onClick(startFresh);
 
     if (dailyBtn) {
       dailyBtn.onClick(startDaily);
-      k.onKeyPress("d", startDaily);
+      keys.on("d", startDaily);
     }
     if (resumeBtn && savedRun) {
       resumeBtn.onClick(resumeRun);
-      k.onKeyPress("r", resumeRun);
+      keys.on("r", resumeRun);
     }
+
+    // Enter begins until an arrow key picks something else.
+    const menu = [{ x: 180, y: 416, w: 280, h: 48, act: startFresh }];
+    menu.push(dailyDone ? { x: 180, y: 158, w: 280, h: 44, act: startDaily } : { x: 200, y: 158, w: 240, h: 44, act: startDaily });
+    if (resumeBtn) menu.push({ x: 190, y: 228, w: 260, h: 40, act: resumeRun });
+    keys.menu(menu);
 
     // Soft mid-band tap → begin (mobile), under buttons z
     k.add([

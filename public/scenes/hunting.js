@@ -13,11 +13,13 @@ import {
   drawRabbit,
 } from "../lib/draw.mjs";
 import { createJuice, MOTION_OK } from "../lib/juice.mjs";
+import { openKeys } from "../lib/input.mjs";
 import { isDesktopPointer } from "../render-mode.mjs";
 import { yieldSceneryTo3D, backingFor3D } from "../three/active.mjs";
 
 export default function register(k, engine) {
   k.scene("hunting", (data) => {
+    const keys = openKeys(k, { pausable: true });
     const W = 640;
     const H = 480;
     const juice = createJuice(k);
@@ -331,6 +333,18 @@ export default function register(k, engine) {
 
     backingFor3D(k, { x: 30, y: 226, w: W - 60, h: 68, z: 51, when: () => !!resultsObj.text });
 
+    // What moved the food and ammunition since the last stop.
+    const ledgerObj = k.add([
+      k.text("", { size: 13, width: W - 80, align: "center" }),
+      k.pos(W / 2, 300),
+      k.anchor("top"),
+      k.color(...PALETTE.cloud),
+      k.z(52),
+    ]);
+    const ledgerBacking = k.add([
+      k.rect(W - 60, 10, { radius: 4 }), k.pos(30, 294), k.color(...PALETTE.silhouetteNear), k.opacity(0), k.z(51),
+    ]);
+
     const instructObj = k.add([
       k.text("Choose how many rounds to spend:", { size: 14 }),
       k.pos(W / 2, 108),
@@ -359,6 +373,7 @@ export default function register(k, engine) {
     let hunting = false;
     let huntDone = false;
     const btnObjs = [];
+    const menu = [];
 
     options.forEach((opt, i) => {
       const bx = startX + i * (btnW + btnGap);
@@ -421,8 +436,11 @@ export default function register(k, engine) {
       ]);
       btnObjs.push({ bg, txt });
 
-      k.onKeyPress(opt.key, choose);
+      keys.on(opt.key, choose);
+      menu.push({ x: bx, y: btnY, w: btnW, h: btnH, act: choose, off: () => disabled });
     });
+    // With no ammunition at all, Cancel is the only choice left.
+    keys.menu(menu, { index: menu.findIndex((m) => !m.off()) });
 
     // Listen for hunt results
     const onResults = (results) => {
@@ -436,6 +454,11 @@ export default function register(k, engine) {
 
       let resultText = narrative || `You used ${shotsUsed} rounds and got ${foodGained} lbs of food.`;
       resultsObj.text = resultText;
+      ledgerObj.text = (results?.ledger || []).join("\n");
+      if (ledgerObj.text) {
+        ledgerBacking.height = k.formatText({ text: ledgerObj.text, size: 13, width: W - 80 }).height + 12;
+        ledgerBacking.opacity = 0.8;
+      }
       instructObj.text = "Press ENTER, (C), or tap to continue";
       ammoText.text = `Ammunition: ${(engine.supplies?.ammo || 0)} rounds`;
 
@@ -443,6 +466,7 @@ export default function register(k, engine) {
         b.bg.opacity = 0;
         b.txt.opacity = 0;
       }
+      keys.menu([{ x: W / 2 - 170, y: 96, w: 340, h: 24, act: continueAfterHunt }]);
     };
     engine.on("huntResults", onResults);
     k.onSceneLeave(() => engine.off("huntResults", onResults));
@@ -453,9 +477,7 @@ export default function register(k, engine) {
       engine.resumeAdvance();
       engine.transition("TRAVEL");
     };
-    k.onKeyPress("enter", continueAfterHunt);
-    k.onKeyPress("c", continueAfterHunt);
-    k.onKeyPress("space", continueAfterHunt);
+    keys.on("c", continueAfterHunt);
     k.onClick(continueAfterHunt);
 
     // Error recovery

@@ -2,6 +2,7 @@ import type {
   GameState,
   HistoricalContext,
   DaySummary,
+  LedgerEntry,
   TriggerType,
   TrailSegment,
   Supplies,
@@ -19,6 +20,7 @@ import {
   getTotalTrailDistance,
 } from "./context-loader";
 import { clampConsequences } from "./state";
+import { Ledger } from "./ledger";
 
 const PACE_MILES: Record<Pace, number> = {
   steady: 12,
@@ -48,6 +50,7 @@ const STARVATION_GRACE_DAYS = 4;
 interface AdvanceResult {
   state: GameState;
   summaries: DaySummary[];
+  ledger: LedgerEntry[];
   trigger: TriggerType;
   triggerData: unknown;
 }
@@ -87,6 +90,7 @@ export function applyDailyAttrition(
   segment: TrailSegment,
   month: Month,
   dayEvents: string[],
+  ledger?: Ledger,
 ): number {
   const alive = aliveCount(next);
 
@@ -94,6 +98,7 @@ export function applyDailyAttrition(
   const foodPerDay = RATIONS_PER_PERSON[next.settings.rations] * alive;
   const actualConsumed = Math.min(next.supplies.food, foodPerDay);
   next.supplies.food -= actualConsumed;
+  ledger?.note(next, "Trail rations");
 
   // 2. Starvation
   if (next.supplies.food === 0) {
@@ -105,6 +110,7 @@ export function applyDailyAttrition(
         member.morale = Math.max(0, member.morale - 10);
       }
       dayEvents.push("Starvation taking its toll");
+      ledger?.note(next, "Starvation");
     }
   } else {
     next.simulation.starvation_days = 0;
@@ -118,6 +124,7 @@ export function applyDailyAttrition(
       member.morale = Math.max(0, member.morale - 3);
     }
     dayEvents.push("Grueling pace wearing on the party");
+    ledger?.note(next, "Grueling pace");
   }
 
   // 4. Disease check — max 1 new disease per day
@@ -164,6 +171,7 @@ export function applyDailyAttrition(
     }
 
     member.health = Math.max(0, member.health - dailyLoss);
+    ledger?.note(next, `${member.name} sick with ${profile.name}`);
 
     // After progression_days: 50% cure, 50% continue
     if (member.disease.days_sick >= profile.progression_days) {
@@ -213,7 +221,7 @@ export function applyDailyAttrition(
 // Exported because handleCamp drains too: a camped day runs full attrition, so
 // it must tick delayed effects (else a player could camp to stall a festering
 // fuse — spec §3.2 camp-scoping note / consequences-pillar.md §2.3).
-export function drainPendingEffects(next: GameState, dayEvents: string[]): void {
+export function drainPendingEffects(next: GameState, dayEvents: string[], ledger?: Ledger): void {
   const queue = next.simulation.pending_effects;
   if (queue.length === 0) return;
 
@@ -258,6 +266,7 @@ export function drainPendingEffects(next: GameState, dayEvents: string[]): void 
       }
     }
 
+    ledger?.note(next, `Aftermath of ${effect.source || "an earlier choice"}`);
     if (effect.journal_entry) dayEvents.push(effect.journal_entry);
   }
 
@@ -271,13 +280,14 @@ export function advanceDays(
 ): AdvanceResult {
   const next = structuredClone(state);
   const summaries: DaySummary[] = [];
+  const ledger = new Ledger(next);
   const totalDistance = getTotalTrailDistance(ctx);
   const bitterPathEnabled = opts.bitterPathEnabled !== false; // default true
 
   for (let day = 0; day < 5; day++) {
     const alive = aliveCount(next);
     if (alive === 0) {
-      return { state: next, summaries, trigger: "wipe", triggerData: null };
+      return { state: next, summaries, ledger: ledger.entries, trigger: "wipe", triggerData: null };
     }
 
     const dayEvents: string[] = [];
@@ -297,6 +307,7 @@ export function advanceDays(
       return {
         state: next,
         summaries,
+        ledger: ledger.entries,
         trigger: "river",
         triggerData: overdueRiver,
       };
@@ -315,10 +326,10 @@ export function advanceDays(
     // Shared with /api/camp via applyDailyAttrition — keep all survival
     // economy in that one function.
     const deathsBefore = next.deaths.length;
-    const actualConsumed = applyDailyAttrition(next, ctx, segment, month, dayEvents);
+    const actualConsumed = applyDailyAttrition(next, ctx, segment, month, dayEvents, ledger);
     // Fire delayed effects scheduled for today BEFORE the death/event-trigger
     // checks so a lethal delayed effect ends the run this same day (spec §3.2).
-    drainPendingEffects(next, dayEvents);
+    drainPendingEffects(next, dayEvents, ledger);
     const deathTriggered = next.deaths.length > deathsBefore;
 
     // 8. Segment advancement
@@ -340,12 +351,12 @@ export function advanceDays(
 
     // 9. Arrival check
     if (next.position.miles_traveled >= totalDistance) {
-      return { state: next, summaries, trigger: "arrival", triggerData: null };
+      return { state: next, summaries, ledger: ledger.entries, trigger: "arrival", triggerData: null };
     }
 
     // 10. Wipe check
     if (aliveCount(next) === 0) {
-      return { state: next, summaries, trigger: "wipe", triggerData: null };
+      return { state: next, summaries, ledger: ledger.entries, trigger: "wipe", triggerData: null };
     }
 
     // Short-circuit on death trigger
@@ -354,6 +365,7 @@ export function advanceDays(
       return {
         state: next,
         summaries,
+        ledger: ledger.entries,
         trigger: "death",
         triggerData: {
           ...todaysDeaths[0],
@@ -373,6 +385,7 @@ export function advanceDays(
       return {
         state: next,
         summaries,
+        ledger: ledger.entries,
         trigger: "landmark",
         triggerData: { landmark_id: nextLm.id, name: nextLm.name },
       };
@@ -389,6 +402,7 @@ export function advanceDays(
       return {
         state: next,
         summaries,
+        ledger: ledger.entries,
         trigger: "river",
         triggerData: river,
       };
@@ -432,6 +446,7 @@ export function advanceDays(
           return {
             state: next,
             summaries,
+            ledger: ledger.entries,
             trigger: "bitter_path",
             triggerData: {
               dead_member_name: dead.name,
@@ -449,10 +464,10 @@ export function advanceDays(
       next.simulation.days_since_last_event >= 2 &&
       (next.simulation.days_since_last_event >= 5 || Math.random() < 0.3)
     ) {
-      return { state: next, summaries, trigger: "event", triggerData: null };
+      return { state: next, summaries, ledger: ledger.entries, trigger: "event", triggerData: null };
     }
   }
 
   // 5 days passed with no trigger
-  return { state: next, summaries, trigger: null, triggerData: null };
+  return { state: next, summaries, ledger: ledger.entries, trigger: null, triggerData: null };
 }

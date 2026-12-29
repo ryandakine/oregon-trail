@@ -2,7 +2,7 @@
 //
 // Scrolling-band terrain: a ring of CHUNK_COUNT chunks along Z that recycles
 // behind the camera.  The wagon sits at the world origin; the terrain scrolls
-// past it along +Z (toward the camera) as scrollZ increases.
+// past it along +Z (toward the camera) as scrollZ decreases.
 //
 // Design notes:
 // - Deterministic: all randomness uses seeded LCG / coordinate-hash.
@@ -936,7 +936,8 @@ export function createTerrain({ textures = null, biome = null } = {}) {
    * Call once per frame.
    * @param {number} dt      — frame delta-time (seconds, currently unused but
    *                           reserved for future per-frame VFX sub-systems).
-   * @param {number} scrollZ — total world-units the terrain has scrolled (+Z).
+   * @param {number} scrollZ — where the wagon stands on the absolute Z axis;
+   *                           goes down as it travels forward (-Z).
    */
   function update(dt, scrollZ) {
     // The wagon is always at world origin; a chunk's display Z is

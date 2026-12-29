@@ -1,5 +1,8 @@
+import { openKeys } from "../lib/input.mjs";
+
 export default function register(k, engine) {
   k.scene("share", (data) => {
+    const keys = openKeys(k);
     // Dim starry background
     k.add([k.rect(640, 480), k.pos(0, 0), k.color(8, 8, 18), k.opacity(1)]);
     // Scatter stars
@@ -149,6 +152,8 @@ export default function register(k, engine) {
         <p>Built by <a href="${osiSiteUrl}" target="_blank" rel="noopener" class="osi-link" style="color:#deb887;">OSI Cyber</a></p>
       </div>
     `;
+
+    keys.list(content);
 
     // Copy link — prefers the per-run /r URL when present (Phase 2 Bet 1).
     document.getElementById('share-copy').addEventListener('click', async () => {

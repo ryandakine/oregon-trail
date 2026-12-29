@@ -256,7 +256,7 @@ describe("3D mode is playable", () => {
     await h.page.waitForTimeout(1500);
     const back = await look();
     expect(back.display).toBe("block");
-    expect(back.scroll).toBeGreaterThan(lost.scroll);
+    expect(back.scroll).toBeLessThan(lost.scroll);
     expect((await h.readStats()).pageErrors).toEqual([]);
   });
 
@@ -275,7 +275,7 @@ describe("3D mode is playable", () => {
     const scroll = () => h.page.evaluate(() => (window as unknown as { __three: Three }).__three.scrollZ);
     const a = await scroll();
     await h.page.waitForTimeout(500);
-    expect(await scroll()).toBeGreaterThan(a); // rolling
+    expect(await scroll()).toBeLessThan(a); // rolling: forward is -Z
     await h.page.keyboard.press("p");
     await h.page.waitForTimeout(200);
     const b = await scroll();
@@ -283,7 +283,29 @@ describe("3D mode is playable", () => {
     expect(await scroll()).toBe(b); // halted while paused
     await h.page.keyboard.press("p");
     await h.page.waitForTimeout(500);
-    expect(await scroll()).toBeGreaterThan(b);
+    expect(await scroll()).toBeLessThan(b);
+  });
+
+  // The party once faced one way while the ground carried it the other, so
+  // everyone walked backwards.
+  it("travel: the party moves the way it faces, and the wheels roll that way", async () => {
+    await enter("travel", "TRAVEL", null);
+    const look = () => h.page.evaluate(() => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const t = (window as any).__three;
+      const at = (o: unknown, v = [0, 0, 0]) => (o as any).localToWorld(new t.THREE.Vector3(...v));
+      const ground = t.terrain.group.children.map((c: any) => [c.uuid, at(c).z]);
+      const facing = t.walkers.map((w: any) => at(w.group, [0, 0, -1]).z - at(w.group).z);
+      return { ground: Object.fromEntries(ground) as Record<string, number>, facing: facing as number[], wheel: t.wagon.group.getObjectByName("wheel_rl").rotation.z as number };
+    });
+    const a = await look();
+    await h.page.waitForTimeout(600);
+    const b = await look();
+    const slid = Object.keys(a.ground).map((id) => b.ground[id] - a.ground[id]).sort((x, y) => x - y)[Math.floor(Object.keys(a.ground).length / 2)];
+    expect(slid).toBeGreaterThan(0.2); // the ground slides to +Z...
+    for (const f of a.facing) expect(f).toBeLessThan(-0.9); // ...and they face -Z
+    // The wagon's front is its local -X. Turning by +z takes the top of a wheel there.
+    expect(b.wheel - a.wheel).toBeGreaterThan(0.2);
   });
 
   it("travel: 3D that finishes loading while the player is paused does not start the wagon", async () => {

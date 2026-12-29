@@ -2,11 +2,13 @@ import * as draw from "../lib/draw.mjs";
 import { PALETTE, mixColor, segmentColor } from "../lib/draw.mjs";
 import { segmentForMiles, segmentBlend } from "../lib/segments.mjs";
 import { createJuice, MOTION_OK } from "../lib/juice.mjs";
+import { openKeys } from "../lib/input.mjs";
 import { isAssetReady } from "../lib/assets.mjs";
 import { threeActive, yieldSceneryTo3D, backingFor3D } from "../three/active.mjs";
 
 export default function register(k, engine) {
   k.scene("river", (data) => {
+    const keys = openKeys(k, { pausable: true });
     const W = 640;
     const H = 480;
     const juice = createJuice(k);
@@ -341,6 +343,7 @@ export default function register(k, engine) {
 
     let selected = false;
 
+    const menu = [];
     buttons.forEach((btn, i) => {
       const bx = startX + i * (btnW + btnGap);
 
@@ -380,11 +383,10 @@ export default function register(k, engine) {
         "riverChoice",
       ]);
 
-      k.onKeyPress(btn.key, choose);
-      if (btn.choice === "ferry") {
-        k.onKeyPress("4", choose);
-      }
+      keys.on(btn.choice === "ferry" ? ["3", "4"] : btn.key, choose);
+      menu.push({ x: bx, y: btnY, w: btnW, h: btnH, act: choose, off: () => btn.choice === "ferry" && (ferryUnaffordable || ferryUnavailable) });
     });
+    keys.menu(menu);
 
     // Crossing description panel
     const panelY = 110;
@@ -422,7 +424,7 @@ export default function register(k, engine) {
 
     let resolved = false;
 
-    const onResolved = ({ narrative, choice, deltas }) => {
+    const onResolved = ({ narrative, choice, deltas, ledger = [] }) => {
       resolved = true;
       k.destroyAll("riverChoice");
       k.destroyAll("riverPrompt");
@@ -437,7 +439,14 @@ export default function register(k, engine) {
       window.audio?.sting(hadLoss ? "danger" : "good");
 
       const panelTop = panelY;
-      k.add([k.rect(W - 60, 200, { radius: 6 }), k.pos(30, panelTop), k.color(...PALETTE.silhouetteFar), k.opacity(0.92), k.z(50)]);
+      // Each supply's line says what moved it since the last stop, rations
+      // included; health keeps the short form.
+      const deltaLine = [
+        ...ledger,
+        engine.formatDeltas?.(ledger.length ? { health: deltas?.health, died: deltas?.died } : deltas),
+      ].filter(Boolean).join("\n") || "No losses.";
+      const deltaH = k.formatText({ text: deltaLine, size: 13, width: W - 110 }).height;
+      k.add([k.rect(W - 60, Math.max(200, 150 + deltaH), { radius: 6 }), k.pos(30, panelTop), k.color(...PALETTE.silhouetteFar), k.opacity(0.92), k.z(50)]);
       k.add([
         k.text(METHOD_LINE[choice] || "The crossing is behind you.", { size: 16, width: W - 110, align: "center" }),
         k.pos(W / 2, panelTop + 26), k.anchor("center"), k.color(...PALETTE.goldBright), k.z(51),
@@ -446,11 +455,10 @@ export default function register(k, engine) {
         k.text(narrative || "The party reached the far bank.", { size: 13, width: W - 110, align: "center" }),
         k.pos(W / 2, panelTop + 90), k.anchor("center"), k.color(...PALETTE.parchment), k.z(51),
       ]);
-      const deltaLine = engine.formatDeltas?.(deltas) || "";
       k.add([
-        k.text(deltaLine || "No losses.", { size: 13, width: W - 110, align: "center" }),
-        k.pos(W / 2, panelTop + 162), k.anchor("center"),
-        k.color(...(deltaLine ? PALETTE.gold : PALETTE.hpGreen)), k.z(51),
+        k.text(deltaLine, { size: 13, width: W - 110, align: "center" }),
+        k.pos(W / 2, panelTop + 136), k.anchor("top"),
+        k.color(...(deltaLine === "No losses." ? PALETTE.hpGreen : PALETTE.gold)), k.z(51),
       ]);
 
       const contW = 200, contH = 36, contX = (W - contW) / 2;
@@ -464,9 +472,8 @@ export default function register(k, engine) {
       ]);
       const goOn = () => engine.continueFromResult();
       cont.onClick(goOn);
-      k.onKeyPress("space", goOn);
-      k.onKeyPress("enter", goOn);
-      k.onKeyPress("c", goOn);
+      keys.on("c", goOn);
+      keys.menu([{ x: contX, y: btnY, w: contW, h: contH, act: goOn }]);
     };
     engine.on('riverResolved', onResolved);
 

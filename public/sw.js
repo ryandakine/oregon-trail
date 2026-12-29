@@ -5,6 +5,7 @@ const STATIC_ASSETS = [
   '/engine.js',
   '/main.js',
   '/render-mode.mjs',
+  '/version.json',
   '/lib/assets.mjs',
   '/three/active.mjs', // tiny, no three.js: every world scene imports it, 2D included
   '/vendor/kaplay.mjs',
@@ -35,6 +36,10 @@ const OPTIONAL_ASSETS = [
   '/lib/palette.mjs', // draw.mjs re-exports; must load before draw offline
   '/lib/draw.mjs',
   '/lib/hud.mjs',
+  '/lib/input.mjs',
+  '/lib/curtain.mjs',
+  '/lib/pause.mjs',
+  '/lib/ledger.mjs',
   '/lib/tone.mjs',
   '/assets/title-hero.png', // WS4 title still; allSettled if missing
   '/assets/art/convoy/wagon_body.svg',

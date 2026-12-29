@@ -1,4 +1,5 @@
 import { seededRng } from "../lib/draw.mjs";
+import { openKeys, openDialog } from "../lib/input.mjs";
 import { threeActive, yieldSceneryTo3D, backingFor3D } from "../three/active.mjs";
 
 function hashSeed(str) {
@@ -35,8 +36,9 @@ function loadScript(src) {
 }
 
 let cardRequest = 0;
+let cardDialog = null;
 
-async function showTombstoneCard(deathData, engine) {
+async function showTombstoneCard(k, deathData, engine) {
   const request = ++cardRequest;
   try {
     await Promise.all([loadScript("/tombstone.js"), loadScript("/html2canvas.min.js")]);
@@ -49,20 +51,24 @@ async function showTombstoneCard(deathData, engine) {
   window.renderTombstone(overlay, deathData, engine);
   overlay.classList.add("active");
   overlay.querySelector("#tombstone-close")?.addEventListener("click", hideTombstoneCard);
+  cardDialog?.close();
+  cardDialog = openDialog(k, { onClose: hideTombstoneCard });
+  cardDialog.list(overlay);
 }
 
 function hideTombstoneCard() {
   cardRequest++;
   const overlay = document.getElementById("tombstone-overlay");
   if (!overlay) return;
-  // The game reads keys off its canvas; give focus back after the card's buttons.
-  if (overlay.contains(document.activeElement)) document.querySelector("canvas:not(#three-canvas)")?.focus();
+  cardDialog?.close();
+  cardDialog = null;
   overlay.classList.remove("active");
   overlay.innerHTML = "";
 }
 
 export default function register(k, engine) {
   k.scene("death", (data) => {
+    const keys = openKeys(k, { pausable: true });
     const W = 640;
     const H = 480;
     const death = data || {};
@@ -248,7 +254,7 @@ export default function register(k, engine) {
     const download = () => {
       const deathData = { name, date, cause, epitaph: epitaphFull };
       engine.emit("downloadTombstone", deathData);
-      showTombstoneCard(deathData, engine);
+      showTombstoneCard(k, deathData, engine);
     };
     k.onSceneLeave(hideTombstoneCard);
     const dlText = k.add([
@@ -259,7 +265,7 @@ export default function register(k, engine) {
       k.area(),
     ]);
     dlText.onClick(download);
-    k.onKeyPress("d", download);
+    keys.on("d", download);
 
     // Continue prompt
     const continueText = k.add([
@@ -289,7 +295,10 @@ export default function register(k, engine) {
         engine.transition("TRAVEL");
       }
     };
-    k.onKeyPress("enter", proceed);
+    keys.menu([
+      { x: W / 2 - 130, y: 438, w: 260, h: 24, act: proceed },
+      { x: W / 2 - 95, y: 410, w: 190, h: 20, act: download },
+    ]);
     // Tap anywhere (outside the download label) advances. The download label's
     // own onClick fires first when tapped, and download() doesn't transition,
     // so the two don't conflict in practice.
