@@ -5,6 +5,7 @@ import { createTrailAudio } from "./lib/audio.mjs";
 import { preloadGameAssets } from "./lib/assets.mjs";
 import { installInput, closeScreen } from "./lib/input.mjs";
 import { installPause } from "./lib/pause.mjs";
+import { installCurtain } from "./lib/curtain.mjs";
 import { installLedger } from "./lib/ledger.mjs";
 
 window.__ERRORS = [];
@@ -120,6 +121,8 @@ document.addEventListener("visibilitychange", () => {
 installInput(k, engine);
 installPause(k, engine);
 installLedger(k, engine);
+// Off in the test page, whose suites look at a screen the moment they ask for it.
+if (!new URLSearchParams(location.search).has("test")) installCurtain(engine);
 
 // Wait overlay for each live model call. The worker is Cloudflare Workers AI
 // (wrangler.toml LLM_PROVIDER), so this line must not name Claude. The tone

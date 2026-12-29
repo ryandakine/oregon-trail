@@ -593,7 +593,10 @@ class GameEngine {
   transition(to, data) {
     const from = this.state;
     this.state = to;
-    this.emit('stateChange', { from, to, data });
+    const show = () => this.emit('stateChange', { from, to, data });
+    // lib/curtain.mjs dims the old screen first; without it the change is instant.
+    if (this.curtain && from) this.curtain(show);
+    else show();
   }
 
   // ── API Helpers ──────────────────────────────

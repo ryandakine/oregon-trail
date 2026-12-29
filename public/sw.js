@@ -37,6 +37,7 @@ const OPTIONAL_ASSETS = [
   '/lib/draw.mjs',
   '/lib/hud.mjs',
   '/lib/input.mjs',
+  '/lib/curtain.mjs',
   '/lib/pause.mjs',
   '/lib/ledger.mjs',
   '/lib/tone.mjs',

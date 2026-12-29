@@ -15,7 +15,7 @@
 
 1. Read this file, then the plan file matching the task: `PLAN.md` (original architecture, 59-decision audit trail), `THREEJS_REBUILD_PLAN.md` (3D layer), `DIFFICULTY_SYSTEM_PLAN.md`, `RATE_LIMIT_SPEND_CAP_PLAN.md`, `BITTER_PATH_PLAN.md`/`BITTER_PATH_C3_PLAN.md` — `ls *.md` for the current set, it grows.
 2. `git status && git log --oneline -5`.
-3. `npx vitest run` — confirm green before and after (717 passed / 1 skipped across 52 files: 19 worker suites, 33 frontend suites mixing vitest and Playwright scene smokes).
+3. `npx vitest run` — confirm green before and after (722 passed / 1 skipped across 53 files: 19 worker suites, 34 frontend suites mixing vitest and Playwright scene smokes).
 4. State your understanding of the task before editing anything. Ask when uncertain — every time, not just when stuck. Prefer the smallest change that works; open a separate task before refactoring anything not asked for.
 
 **The things that matter most:**
@@ -69,9 +69,9 @@ Base stack — Cloudflare Worker + Pages, Kaplay 2D vanilla-JS frontend, `claude
 - Frontend entry: `public/index.html` (shell + import map), `public/engine.js` (`GameEngine` — hardcodes prod worker URL, override to `http://localhost:8787` for local dev), `public/main.js` (Kaplay init, scene registration, CDN fallback, 3D init gate).
 - 2D primitives: `public/lib/draw.mjs` (canonical renderer since the 2026-06-11 graphics pass — don't port from `mockups/primitive-mockup.html`, which lags), plus `hud.mjs`, `tone.mjs`, `palette.mjs`.
 - 3D layer: `public/three/` (17 modules: terrain/sky/water/fauna/grass/camp/landmarks/scenery/scenery-textures/textures/markers/vfx/models/hero-models/active/bootstrap/fps-gate), `public/vendor/three/` (vendored, no npm install), `public/render-mode.mjs` (which renderer a page load gets, see Orientation §5), `public/assets/models/` (wagon, ox, pioneer .glb files; sources in `scripts/blender/`).
-- Input: `public/lib/input.mjs` owns the keyboard. Scenes call `openKeys(k)`, dialogs `openDialog(k)`; never use `k.onKeyPress` (it goes deaf when the canvas loses focus). Pause is `engine.setPaused()`; scene timers use `engine.after()` so they stop with it.
+- Input: `public/lib/input.mjs` owns the keyboard. Scenes call `openKeys(k)`, dialogs `openDialog(k)`; never use `k.onKeyPress` (it goes deaf when the canvas loses focus). Pause is `engine.setPaused()`; scene timers use `engine.after()` so they stop with it. `public/lib/curtain.mjs` dims each screen into the next: `engine.state` changes at once, the `stateChange` event about 0.3 s later (off under `?test`).
 - Scenes: `public/scenes/` — 17 files, one per scene, each exports `register(k, engine)`.
-- `test/frontend/` — 33 suites (vitest + Playwright): scene smokes, three-adapter, render-mode, fps-gate, share/camp flows, and the 3D suites (`three-*.test.ts`, `sw-3d-files`).
+- `test/frontend/` — 34 suites (vitest + Playwright): scene smokes, three-adapter, render-mode, fps-gate, share/camp flows, and the 3D suites (`three-*.test.ts`, `sw-3d-files`).
 - Deploy: `scripts/deploy-pages.sh`, `scripts/deploy-smoke.mjs`. `wrangler.toml` — `main = worker/src/index.ts`, ratelimits, cron canary, share routes.
 
 **Rules of the road:**
@@ -98,6 +98,8 @@ Base stack — Cloudflare Worker + Pages, Kaplay 2D vanilla-JS frontend, `claude
 **3.6 River crossings — intent, not fully enforced.** `simulation.ts` blocks advancement on an unresolved crossing and returns trigger `river`. **Known gap:** `/api/river` accepts any crossing method without verifying the party is actually at a river mile marker. Tech debt, not a feature.
 
 **3.7 LLM consequence clamping.** `parseEventResponse()` clamps all consequence values to ±10000; `clampConsequences()` forces `days >= 0`, `miles >= 0`. Never trust raw LLM output for numeric state changes.
+
+**3.7b Which way is forward.** In 3D the caravan stands still facing -Z and the ground slides to +Z, so `scrollZ` goes DOWN as it travels.
 
 **3.8 Bitter Path (hidden, horror-tier only).** Fires only when ALL hold: `tone_tier === "high"`, a death within 3 game-days, and (starvation_days ≥ 5 OR (food=0 AND starvation_days ≥ 2 AND avg alive-member health < 40)). One-shot per run via `bitter_path_taken` (`none|dignified|hopeful|taken|refused`). Discoverability is in-game hints only, never advertised: the horror-tier tone pitch, `tone_flavor.high` blocks at Fort Bridger/Chimney Rock in `historical-context.json`, and `buildBitterPathSituationalHint()` in `prompt-assembly.ts` (fires when a horror-tier run nears the gate — Donner-adjacent narration, never names the act). Any of these three touch points can leak or break discoverability; edit carefully. **Kill switch:** `BITTER_PATH_ENABLED` worker env var (`wrangler secret put`, default true); pending resolutions still process so mid-flight players don't strand. **Telemetry:** `bitter_path_triggered`, `bitter_path_cw_shown`, `bitter_path_cw_continue`, `bitter_path_cw_skip`, `bitter_path_choice_{dignified|hopeful|taken}`, `bitter_path_outcome_{arrival|wipe}` via Plausible; silent when analytics blocked.
 
@@ -175,10 +177,10 @@ System prompts per tier in `prompt-templates.ts`; user prompt assembled in `prom
 - **Deploy:** `bun run deploy` — worker tests → `wrangler deploy` → `scripts/deploy-pages.sh` (push to a CF Pages preview branch → `scripts/deploy-smoke.mjs` force-renders river/hunting/bitter_path-CW/landmark against the preview, refuses promotion on any scene throw → promote `--branch=master`, i.e. trail.osi-cyber.com, only on clean smoke). Added 2026-04-18 after two P0 scene-render bugs (`ford_difficulty.toUpperCase()`, styled-text `[N]` labels) shipped via a zero-pre-check `wrangler pages deploy`.
   - Worker only: `bun run deploy:worker`. Pages only: `bun run deploy:pages`. Smoke only (no deploy): `bun run deploy:smoke`.
   - Which build is live: `/version.json`, also on the title screen (stamped by `deploy-pages.sh`, `dev` locally).
-  - Phone frame rate: open the site with `?phonetest`.
+  - Phone frame rate: open the site with `?phonetest` and tap Start; it plays itself and shows the figures.
   - Health check: `curl -sf https://trail.osi-cyber.com` returns 200.
   - No CI, no git-provider auto-deploy — manual, run from repo root.
-- **Tests:** `npx vitest run` (or `bun run test`) — must be green (717 passed / 1 skipped) before committing.
+- **Tests:** `npx vitest run` (or `bun run test`) — must be green (722 passed / 1 skipped) before committing.
 - **Local dev:** `npx wrangler dev` (worker on :8787) + `npx serve public`. Override `engine.js`'s hardcoded prod URL to `http://localhost:8787` manually.
 - **CORS:** `ALLOWED_ORIGIN` env var is read but unset in `wrangler.toml` → defaults to `*`. Set explicitly if origin restriction is needed.
 - **Active branch:** `kaplay-rebuild`. `master` still holds the old ASCII terminal UI and is the Pages `production_branch`.
