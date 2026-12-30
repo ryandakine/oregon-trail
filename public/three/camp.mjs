@@ -183,8 +183,10 @@ export function createCampfire({ glowTexture } = {}) {
   group.add(light);
 
   // ── 5. Ground glow decal ─────────────────────────────────────────────────
+  let glowMat = null;
+  let glowGeo = null;
   if (glowTexture) {
-    const glowMat = new THREE.MeshBasicMaterial({
+    glowMat = new THREE.MeshBasicMaterial({
       map: glowTexture,
       color: new THREE.Color(C.glowPool),
       transparent: true,
@@ -193,7 +195,8 @@ export function createCampfire({ glowTexture } = {}) {
       depthWrite: false,
       fog: false,
     });
-    const glowMesh = new THREE.Mesh(new THREE.PlaneGeometry(3.2, 3.2), glowMat);
+    glowGeo = new THREE.PlaneGeometry(3.2, 3.2);
+    const glowMesh = new THREE.Mesh(glowGeo, glowMat);
     glowMesh.rotation.x = -Math.PI / 2;
     glowMesh.position.y = 0.04;
     glowMesh.renderOrder = 1;
@@ -250,6 +253,9 @@ export function createCampfire({ glowTexture } = {}) {
       innerFlameMat.dispose();
       logMat.dispose();
       for (const coal of coalMeshes) coal.material.dispose();
+      // The glow texture is shared (textures.radialGlowTexture) and stays.
+      glowMat?.dispose();
+      glowGeo?.dispose();
     },
   };
 }

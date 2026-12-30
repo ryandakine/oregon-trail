@@ -27,3 +27,5 @@
 # a year-old module next to fresh scenes.
 /lib/*
   Cache-Control: public, max-age=300, must-revalidate
+/three/*
+  Cache-Control: public, max-age=300, must-revalidate

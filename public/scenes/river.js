@@ -3,6 +3,7 @@ import { PALETTE, mixColor, segmentColor } from "../lib/draw.mjs";
 import { segmentForMiles, segmentBlend } from "../lib/segments.mjs";
 import { createJuice, MOTION_OK } from "../lib/juice.mjs";
 import { isAssetReady } from "../lib/assets.mjs";
+import { threeActive, yieldSceneryTo3D, backingFor3D } from "../three/active.mjs";
 
 export default function register(k, engine) {
   k.scene("river", (data) => {
@@ -235,6 +236,9 @@ export default function register(k, engine) {
       draw.drawGrassTuft(k, tx, 416);
     }
 
+    // Everything above is backdrop; the 3D river replaces it while it draws.
+    yieldSceneryTo3D(k, k.get().slice());
+
     // Splash burst on commitment
     function spawnSplash(x, y) {
       const burst = k.add([
@@ -261,6 +265,7 @@ export default function register(k, engine) {
     }
 
     // ── Header & Info Texts ──
+    backingFor3D(k, { x: 20, y: 8, w: W - 40, h: 98 });
     // River name
     k.add([
       k.text(name, { size: 28 }),
@@ -292,7 +297,8 @@ export default function register(k, engine) {
       k.text(`Difficulty: ${difficulty.toUpperCase()}`, { size: 14 }),
       k.pos(W / 2, 90),
       k.anchor("center"),
-      k.color(...diffColor),
+      // The palette tones suit a pale sky; on the dark 3D backing they need lifting.
+      k.color(...(threeActive() ? mixColor(diffColor, PALETTE.cloud, 0.5) : diffColor)),
     ]);
 
     // Choice buttons

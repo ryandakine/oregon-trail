@@ -50,4 +50,13 @@ describe("fps-gate: downgrade hysteresis", () => {
     expect(g.recordWindow(5)).toBe(false);
     expect(g.recordWindow(5)).toBe(true);
   });
+
+  it("T-fps-7: reset() forgets the streak — a new tier is judged from nothing", () => {
+    const g = makeFpsGate({ targetFps: 24 });
+    g.recordWindow(5);
+    g.recordWindow(5);
+    g.reset();
+    expect(g.badStreak).toBe(0);
+    expect(g.recordWindow(5)).toBe(false);
+  });
 });
