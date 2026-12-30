@@ -1,5 +1,4 @@
 import * as draw from "../lib/draw.mjs";
-import { effectiveMode, setRenderMode, isDesktopPointer, isTouchOnly } from "../render-mode.mjs";
 
 const MOTION_OK = !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
@@ -211,35 +210,15 @@ export default function register(k, engine) {
 
     const savedRun = engine._savedRunData;
     let resumeBtn = null;
-    let tertiaryY = 248;
     if (savedRun) {
-      resumeBtn = parchmentPanel(k, 260, 40, 320, tertiaryY, { outlineRgb: CREAM_DIM });
+      resumeBtn = parchmentPanel(k, 260, 40, 320, 248, { outlineRgb: CREAM_DIM });
       k.add([
         k.text("[ R ] Resume saved journey", { size: 13 }),
-        k.pos(320, tertiaryY),
+        k.pos(320, 248),
         k.anchor("center"),
         k.color(...CREAM),
         k.z(13),
       ]);
-      tertiaryY += 44;
-    }
-
-    if (!isTouchOnly()) {
-      const eff = effectiveMode(isDesktopPointer());
-      const vBtn = parchmentPanel(k, 200, 36, 320, tertiaryY);
-      k.add([
-        k.text(`[ V ] 3D World: ${eff === "3d" ? "On" : "Off"}`, { size: 12 }),
-        k.pos(320, tertiaryY),
-        k.anchor("center"),
-        k.color(...GOLD),
-        k.z(13),
-      ]);
-      const flip3d = () => {
-        const next = effectiveMode(isDesktopPointer()) === "3d" ? "2d" : "3d";
-        if (setRenderMode(next)) location.reload();
-      };
-      vBtn.onClick(flip3d);
-      k.onKeyPress("v", flip3d);
     }
 
     const challengeId = GameEngine.getCurrentChallengeId();

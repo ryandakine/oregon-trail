@@ -1,10 +1,10 @@
-// The painted trail is what every player gets unless they opt out. If the
-// default flips back, or the opt-out stops working, players lose the art or
-// lose the way back to the drawn scenery.
+// The painted trail is the 2D backup's look (the ?test=1 harness is 2D). If it
+// stops mounting, players whose machines cannot run 3D lose the art, or lose
+// the way back to the drawn scenery. three-default.test.ts covers the 3D side.
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { startHarness, type Harness } from "./harness";
 
-describe("painted trail default", () => {
+describe("painted trail: the 2D backup's default", () => {
   let h: Harness;
 
   beforeAll(async () => {

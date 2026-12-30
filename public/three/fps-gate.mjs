@@ -20,6 +20,11 @@ export function makeFpsGate({ targetFps, badWindowsToDowngrade = 3 } = {}) {
       badStreak = 0;
       return false;
     },
+    // Forget earlier windows: after a tier change or a restored context they
+    // measured a renderer that no longer exists.
+    reset() {
+      badStreak = 0;
+    },
     // Exposed for tests / inspection.
     get badStreak() {
       return badStreak;

@@ -54,10 +54,48 @@ const OPTIONAL_ASSETS = [
   '/assets/art/landmarks/independence_rock.svg',
   '/assets/art/landmarks/willamette_arrival.svg',
   '/assets/art/river/river_ferry.svg',
-  // Three.js bundle (/three/bootstrap.mjs + /vendor/three/*) is intentionally
-  // NOT pre-cached here. The fetch handler below lazy-caches any same-origin
-  // 200 at runtime, so desktop sessions cache Three on first 3D init and phones
-  // that never trigger 3D never pay the ~1.3 MB download cost.
+  '/tombstone.js', // loaded by the death screen when the player asks for the picture
+  // The 3D world is the game, so it is stored for offline play like the rest.
+  // In this list a file that fails to download costs the 3D world on that
+  // visit, never the install. test/frontend/sw-3d-files.test.ts keeps the list
+  // in step with the folders. The 2D backup's paintings (/assets/overland/*)
+  // are not listed: the fetch handler below stores them if they are ever asked
+  // for, so a 3D player never downloads them.
+  '/vendor/three/three.module.js',
+  '/vendor/three/jsm/loaders/GLTFLoader.js',
+  '/vendor/three/jsm/postprocessing/EffectComposer.js',
+  '/vendor/three/jsm/postprocessing/MaskPass.js',
+  '/vendor/three/jsm/postprocessing/OutputPass.js',
+  '/vendor/three/jsm/postprocessing/Pass.js',
+  '/vendor/three/jsm/postprocessing/RenderPass.js',
+  '/vendor/three/jsm/postprocessing/ShaderPass.js',
+  '/vendor/three/jsm/postprocessing/UnrealBloomPass.js',
+  '/vendor/three/jsm/shaders/CopyShader.js',
+  '/vendor/three/jsm/shaders/LuminosityHighPassShader.js',
+  '/vendor/three/jsm/shaders/OutputShader.js',
+  '/vendor/three/jsm/utils/BufferGeometryUtils.js',
+  '/lib/segments.mjs',
+  '/lib/audio.mjs',
+  '/three/bootstrap.mjs',
+  '/three/camp.mjs',
+  '/three/fauna.mjs',
+  '/three/fps-gate.mjs',
+  '/three/grass.mjs',
+  '/three/hero-models.mjs',
+  '/three/landmarks.mjs',
+  '/three/markers.mjs',
+  '/three/models.mjs',
+  '/three/scenery.mjs',
+  '/three/scenery-textures.mjs',
+  '/three/sky.mjs',
+  '/three/terrain.mjs',
+  '/three/textures.mjs',
+  '/three/vfx.mjs',
+  '/three/water.mjs',
+  '/assets/models/wagon.glb',
+  '/assets/models/ox.glb',
+  '/assets/models/pioneer-man.glb',
+  '/assets/models/pioneer-woman.glb',
 ];
 
 // Skip the browser's own HTTP cache. /lib/* was once served as immutable for a

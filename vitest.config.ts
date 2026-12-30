@@ -7,7 +7,7 @@ export default defineConfig({
   test: {
     // Files at once. Vitest reads this limit here only; inside a project it is
     // ignored.
-    poolOptions: { forks: { minForks: 1, maxForks: 3 } },
+    poolOptions: { forks: { minForks: 1, maxForks: 4 } },
     projects: [
       {
         test: {

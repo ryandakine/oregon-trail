@@ -26,7 +26,10 @@ const HEADED = Boolean(args.headed);
 
 console.log(`[deploy-smoke] target: ${URL}`);
 
-const browser = await chromium.launch({ headless: !HEADED });
+// The default path is 3D, and only on hardware WebGL2: ask for the graphics card.
+// OT_GPU=0 keeps software drawing (a machine with none; section 8 says so).
+const GPU = process.env.OT_GPU === "0" ? [] : ["--enable-gpu", "--use-angle=gl", "--ignore-gpu-blocklist"];
+const browser = await chromium.launch({ headless: !HEADED, args: GPU });
 const ctx = await browser.newContext({
   viewport: { width: 1280, height: 720 },
   serviceWorkers: "block", // always pull fresh, bypass any stale SW cache
@@ -326,44 +329,93 @@ for (const [scene, data] of tapScenes) {
   }
 }
 
-// ── 7c. The authored wagon really shipped ────────────────
-// The built-in wagon covers for a missing file, which is right for a player and
-// wrong for a deploy: a build that lost the model must not pass.
+// ── 7c. The authored models really shipped ───────────────
+// The built-in wagon, oxen and walkers cover for a missing file, which is right
+// for a player and wrong for a deploy: a build that lost a model must not pass.
 {
-  const model = await page.waitForFunction(() => window.__three?.wagonModel === "glb", null, { timeout: 20000 })
-    .then(() => "glb", () => "procedural");
-  if (model !== "glb") findings.push({ scene: "3d-layer (wagon model)", pageErrors: ["assets/models/wagon.glb did not load; the built-in wagon is standing in"], kaplayErrors: [] });
+  const all = await page.waitForFunction(() => {
+    const t = window.__three;
+    return t?.wagonModel === "glb" && t.teamModel === "glb" && t.walkerModels.every((m) => m === "glb");
+  }, null, { timeout: 20000 }).then(() => true, () => false);
+  if (!all) {
+    const got = await page.evaluate(() => { const t = window.__three; return t ? { wagon: t.wagonModel, oxen: t.teamModel, walkers: t.walkerModels } : null; });
+    findings.push({ scene: "3d-layer (models)", pageErrors: [`a model in assets/models did not load; a built-in stand-in is showing: ${JSON.stringify(got)}`], kaplayErrors: [] });
+  }
 }
 
-// ── 8. Painted travel scene (the default 2D look) ────────
-// Everything above runs with ?gfx, which turns the painted scenery off. This
-// is what a normal player gets: no ?gfx, so the travel scene must load the
-// overland art and paint it. A deploy that drops the art must not ship.
-{
-  const painted = await ctx.newPage();
-  const paintedErrors = [];
-  painted.on("pageerror", (e) => paintedErrors.push(String(e)));
-  try {
-    await painted.goto(URL + `/?smoke=${Date.now()}`, { waitUntil: "domcontentloaded" });
-    await painted.waitForFunction(() => !!window.k && !!window.engine, { timeout: 15000 });
-    await painted.waitForTimeout(600);
-    await painted.evaluate(() => {
-      window.engine.queueAdvance = () => {};
-      window.engine.signedState = {
-        state: {
-          party: { members: [{ name: "Mae", health: 100, alive: true }] },
-          supplies: { food: 340, oxen: 6, money: 7000 },
-          settings: { pace: "steady", rations: "filling", tone_tier: "low" },
-          position: { miles_traveled: 130, date: "1848-05-18" },
-          simulation: {},
-          deaths: [],
-        },
+// ── 8. What players get: the default (3D) and the 2D backup ──
+// Everything above forces ?gfx=high. A normal player brings no ?gfx: the game
+// must start 3D and fetch no paintings. A device that cannot run 3D gets
+// ?gfx=off's page: the paintings must load and paint. A deploy that breaks
+// either must not ship.
+async function travelPage(query, { software = false } = {}) {
+  // A context of its own: empty storage, so no stored 2D fallback.
+  const own = await browser.newContext({ viewport: { width: 1280, height: 720 }, serviceWorkers: "block" });
+  const tab = await own.newPage();
+  const errors = [];
+  const paintings = [];
+  tab.on("pageerror", (e) => errors.push(String(e)));
+  tab.on("request", (r) => { if (r.url().includes("/assets/overland/")) paintings.push(r.url()); });
+  if (software) {
+    await tab.addInitScript(() => {
+      const get = HTMLCanvasElement.prototype.getContext;
+      HTMLCanvasElement.prototype.getContext = function (type, attrs) {
+        return get.call(this, type, attrs && { ...attrs, failIfMajorPerformanceCaveat: false });
       };
-      window.engine.transition("TRAVEL");
     });
-    await painted.locator("#painted-trail").waitFor({ state: "attached", timeout: 20000 });
-    await painted.waitForTimeout(400);
-    const hasPicture = await painted.evaluate(() => {
+  }
+  await tab.goto(URL + `/?smoke=${Date.now()}${query}`, { waitUntil: "domcontentloaded" });
+  await tab.waitForFunction(() => !!window.k && !!window.engine && window.k.getSceneName?.() === "title", null, { timeout: 30000 });
+  const seedTravel = () => tab.evaluate(() => {
+    window.engine.queueAdvance = () => {};
+    window.engine.signedState = {
+      state: {
+        party: { members: [{ name: "Mae", health: 100, alive: true }] },
+        supplies: { food: 340, oxen: 6, money: 7000 },
+        settings: { pace: "steady", rations: "filling", tone_tier: "low" },
+        position: { miles_traveled: 130, date: "1848-05-18" },
+        simulation: {},
+        deaths: [],
+      },
+    };
+    window.engine.transition("TRAVEL");
+  });
+  return { tab, own, errors, paintings, seedTravel };
+}
+
+{
+  // A machine with no graphics card gets 2D by default, which is right for a
+  // player and useless as a check, so pretend it has one there and say so.
+  const probe = await (await browser.newContext()).newPage();
+  const hardware = await probe.evaluate(() => !!document.createElement("canvas").getContext("webgl2", { failIfMajorPerformanceCaveat: true }));
+  await probe.context().close();
+  if (!hardware) console.log("[deploy-smoke] NOTE: no hardware WebGL2 here; the default-path check overrides the probe");
+
+  const def = await travelPage("", { software: !hardware });
+  const problems = [];
+  try {
+    await def.seedTravel();
+    await def.tab.waitForFunction(() => window.__three?.active === true, null, { timeout: 30000 });
+    await def.tab.waitForTimeout(1500);
+    const triangles = await def.tab.evaluate(() => window.__three.renderOnce().triangles);
+    if (!(triangles > 100)) problems.push(`3D frame drew only ${triangles} triangles`);
+    if (def.paintings.length) problems.push(`a 3D session downloaded paintings: ${def.paintings[0]}`);
+    if (await def.tab.locator("#painted-trail").count()) problems.push("painted canvas mounted over a 3D game");
+  } catch (e) {
+    problems.push("3D did not start with no ?gfx: " + String(e).slice(0, 200));
+  }
+  const bootErrors = await def.tab.evaluate(() => (window.__ERRORS || []).map((e) => e.msg));
+  problems.push(...def.errors, ...bootErrors);
+  if (problems.length) findings.push({ scene: "travel (default 3D)", pageErrors: problems, kaplayErrors: [] });
+  await def.own.close();
+
+  const backup = await travelPage("&gfx=off");
+  const paintedErrors = [];
+  try {
+    await backup.seedTravel();
+    await backup.tab.locator("#painted-trail").waitFor({ state: "attached", timeout: 20000 });
+    await backup.tab.waitForTimeout(400);
+    const hasPicture = await backup.tab.evaluate(() => {
       const c = document.querySelector("#painted-trail");
       const data = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
       let lit = 0;
@@ -371,11 +423,13 @@ for (const [scene, data] of tapScenes) {
       return lit > 50;
     });
     if (!hasPicture) paintedErrors.push("painted canvas mounted but is blank");
+    if (await backup.tab.evaluate(() => !!window.__three)) paintedErrors.push("?gfx=off still started 3D");
   } catch (e) {
     paintedErrors.push("painted travel scene did not mount: " + String(e).slice(0, 200));
   }
-  if (paintedErrors.length) findings.push({ scene: "travel (painted default)", pageErrors: paintedErrors, kaplayErrors: [] });
-  await painted.close();
+  paintedErrors.push(...backup.errors);
+  if (paintedErrors.length) findings.push({ scene: "travel (2D backup)", pageErrors: paintedErrors, kaplayErrors: [] });
+  await backup.own.close();
 }
 
 await browser.close();
