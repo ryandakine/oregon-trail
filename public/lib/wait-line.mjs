@@ -74,6 +74,8 @@ export function createWaitLine(engine) {
 
   // The tone screen has its own line while the first day is made.
   engine.on('loading', (on) => (on && engine.state !== 'TONE' ? start() : end()));
+  // The pause menu goes over the screen, and answers wait for it to close.
+  engine.on('pauseChanged', ({ paused }) => sheet.classList.toggle('held', paused));
   // Never let it outlive a scene change or a failed call.
   engine.on('stateChange', end);
   engine.on('error', end);

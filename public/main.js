@@ -5,6 +5,10 @@ import { createTrailAudio } from "./lib/audio.mjs";
 import { preloadGameAssets } from "./lib/assets.mjs";
 import { createWaitLine } from "./lib/wait-line.mjs";
 import { createField } from "./lib/hunt-field.mjs";
+import { installInput, closeScreen } from "./lib/input.mjs";
+import { installPause } from "./lib/pause.mjs";
+import { installCurtain } from "./lib/curtain.mjs";
+import { installLedger } from "./lib/ledger.mjs";
 
 window.__ERRORS = [];
 window.addEventListener("error", (e) => window.__ERRORS.push({ msg: e.message, src: e.filename, line: e.lineno }));
@@ -86,11 +90,21 @@ window.k = k;
 const canvas = document.querySelector("canvas");
 if (canvas) {
   canvas.setAttribute("role", "img");
-  canvas.setAttribute("aria-label", "Oregon Trail — AI edition. Press P to pause. Keyboard navigation supported in event dialogs.");
+  canvas.setAttribute("aria-label", "Oregon Trail — AI edition. Arrow keys choose, Enter confirms, number keys pick an option, P or Escape pauses.");
   canvas.setAttribute("tabindex", "0");
 }
 
 const engine = window.engine;
+
+// Which build this is, shown on the title screen. deploy-pages.sh writes the
+// commit into version.json, so /version.json answers the same question.
+engine.build = "dev";
+fetch("/version.json").then((r) => r.json()).then((v) => { engine.build = v.build; }).catch(() => {});
+
+// Frame-rate test for a real phone: ?phonetest. See lib/phone-test.mjs.
+if (new URLSearchParams(location.search).has("phonetest")) {
+  import("./lib/phone-test.mjs").then((m) => m.startPhoneTest(engine));
+}
 
 // ── Procedural WebAudio Layer (Phase 1) ───────────────────────────────────
 // Liberated from the 3D-only desktop silo so ambient soundscapes play across
@@ -106,13 +120,11 @@ document.addEventListener("visibilitychange", () => {
   else audio.resume();
 });
 
-// Global keyboard shortcut: M to toggle mute (ignoring focused text inputs)
-window.addEventListener("keydown", (e) => {
-  if (e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA")) return;
-  if (e.key === "m" || e.key === "M") {
-    audio.toggleMute();
-  }
-});
+installInput(k, engine);
+installPause(k, engine);
+installLedger(k, engine);
+// Off in the test page, whose suites look at a screen the moment they ask for it.
+if (!new URLSearchParams(location.search).has("test")) installCurtain(engine);
 
 // The small line that shows while the server works (lib/wait-line.mjs).
 createWaitLine(engine);
@@ -120,6 +132,8 @@ createWaitLine(engine);
 // Register stateChange bridge BEFORE engine.init() — critical:
 // init() fires transition('TITLE') synchronously, so bridge must exist first
 engine.on("stateChange", ({ from, to, data }) => {
+  // The old scene lives until the end of this frame; its keys stop now.
+  closeScreen();
   // Drive procedural audio scene and movement
   audio.setMoving(to === "TRAVEL");
   switch (to) {

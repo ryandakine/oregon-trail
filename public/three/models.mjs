@@ -363,7 +363,7 @@ export function createWagon({ textures, outline = true } = {}) {
   }
 
   function pose(phase) {
-    for (const { node, r } of wheels) node.rotation.z = -phase / r;
+    for (const { node, r } of wheels) node.rotation.z = phase / r; // forward is -X: the top of the wheel goes that way
     // Body rock: small, derived from wheel phase so it freezes deterministically.
     const rock = Math.sin(phase * 1.7) * 0.008 + Math.sin(phase * 0.9) * 0.006;
     if (modelBody) { modelBody.rotation.x = rock; return; }

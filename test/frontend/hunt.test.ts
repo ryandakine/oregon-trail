@@ -49,13 +49,14 @@ async function openHunt(page: Page, { ammo = 48, signature = "b", miles = 100, s
   await page.evaluate(([state, sig]) => {
     const e = window.engine as Any;
     if (e.state === "HUNTING") e.transition("TITLE");
+    e.hunt = null; // the wait below is for the new one, once the curtain has dimmed the old
     e._busy = null;
     e.signedState = { state, signature: sig };
     e.pauseAdvance();
     e.transition("HUNTING");
   }, [stateFor(ammo, miles), signature] as [unknown, string]);
   await page.waitForFunction(() => (window.k as Any).getSceneName() === "hunting" && (window.engine as Any).hunt && document.getElementById("hunt-sight"), null, { timeout: 20000 });
-  if (settle) await page.waitForTimeout(650); // the hunt ignores the tail of a double tap
+  if (settle) await page.waitForTimeout(650); // the hunt ignores the tail of a double tap, and a second Enter
 }
 const field = (page: Page) => page.evaluate(() => {
   const f = (window.engine as Any).hunt?.field;
@@ -209,7 +210,35 @@ for (const mode of ["2D backup", "3D"] as const) {
       await page.keyboard.press("Space");
       await page.waitForTimeout(200);
       expect((await field(page)).shots).toHaveLength(1);
+      expect(await page.evaluate(() => (window.k as Any).get("focusRing").length)).toBe(0); // arrows aim here; no button is marked
+      // D is the Done button, then the arrows and Enter have the results.
+      await page.keyboard.press("d");
+      await page.waitForFunction(() => (window.k as Any).get("focusRing").some((r: Any) => !r.hidden), null, { timeout: 15000 });
+      expect(await button(page, "Continue")).not.toBeNull();
+      await page.waitForTimeout(1100);
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => (window.engine as Any).state === "TRAVEL", null, { timeout: 5000 });
       expect(errors).toEqual([]);
+    }, 40000);
+
+    it("paused, the meadow stands still and nothing can be shot", async () => {
+      await openHunt(page);
+      await page.click("#pause-button");
+      const clock = () => page.evaluate(() => (window.engine as Any).hunt.field.now as number);
+      const at = await clock();
+      await page.waitForTimeout(350); // a panel ignores the first moment of keys
+      await page.keyboard.press("Space"); // on the panel's own button: resume
+      await page.waitForFunction(() => !(window.engine as Any).paused, null, { timeout: 5000 });
+      expect((await field(page)).shots).toHaveLength(0);
+      await page.keyboard.press("p");
+      const held = await clock();
+      expect(held).toBeGreaterThanOrEqual(at);
+      await page.touchscreen.tap(PHONE.width / 2, 90);
+      await page.waitForTimeout(700);
+      expect(await clock()).toBe(held);
+      expect((await field(page)).shots).toHaveLength(0);
+      await page.keyboard.press("p");
+      await page.waitForFunction((c) => (window.engine as Any).hunt.field.now > c, held, { timeout: 5000 });
     }, 40000);
 
     if (mode === "2D backup") {
@@ -284,12 +313,13 @@ for (const mode of ["2D backup", "3D"] as const) {
         const t = (window as Any).__three, out: string[] = [];
         let calls = 0;
         for (const miles of [0, 100, 594, 950, 1250, 1424, 1550, 1800]) {
-          t.setMiles(miles); t.preset("travel"); t.freezeAt(miles / 3);
+          const at = -miles / 3; // the trail runs down the Z axis
+          t.setMiles(miles); t.preset("travel"); t.freezeAt(at);
           t.preset("hunting");
-          calls = Math.max(calls, t.freezeAt(miles / 3).calls);
+          calls = Math.max(calls, t.freezeAt(at).calls);
           const g = t.scene.getObjectByName("game").children.filter((o: Any) => o.visible);
           for (const o of g) {
-            const gap = t.terrain.heightAt(o.position.x, miles / 3 + o.position.z) - o.position.y;
+            const gap = t.terrain.heightAt(o.position.x, at + o.position.z) - o.position.y;
             if (Math.abs(gap) > 0.02) out.push(`mile ${miles}: ${gap.toFixed(2)}`);
           }
         }

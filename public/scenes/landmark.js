@@ -1,5 +1,6 @@
-import { addTopHud, addBottomHud } from "../lib/hud.mjs";
+import { addTopHud, addBottomHud, updateHud } from "../lib/hud.mjs";
 import { createJuice } from "../lib/juice.mjs";
+import { openKeys, openDialog } from "../lib/input.mjs";
 import { drawSky, drawGround, drawMountains, drawHills, PALETTE, drawGlow, segmentColor } from "../lib/draw.mjs";
 import { segmentForMiles } from "../lib/segments.mjs";
 import { isAssetReady } from "../lib/assets.mjs";
@@ -7,6 +8,7 @@ import { threeActive, yieldSceneryTo3D, backingFor3D } from "../three/active.mjs
 
 export default function register(k, engine) {
   k.scene("landmark", (data) => {
+    const keys = openKeys(k, { pausable: true });
     // Arrival at a named landmark is a "big moment" beat — the one place the
     // camera zoom-punch is reserved for (research § B3 restraint rules).
     createJuice(k).zoomPunch();
@@ -47,8 +49,10 @@ export default function register(k, engine) {
     ]);
     const nameBandBottom = 36 + 38;
 
-    addTopHud(k, engine);
-    addBottomHud(k, engine);
+    const hud = { top: addTopHud(k, engine), bottom: addBottomHud(k, engine) };
+    const onLedger = () => updateHud(k, engine, hud);
+    engine.on("ledgerChanged", onLedger);
+    k.onSceneLeave(() => engine.off("ledgerChanged", onLedger));
 
     // Description panel — sized to the actual text so a long AI-generated
     // description can't run under the action buttons (M-landmark-2donly).
@@ -107,6 +111,15 @@ export default function register(k, engine) {
     ]);
     const msgBacking = backingFor3D(k, { x: 20, y: 0, w: W - 40, h: 22, when: () => !!msgObj.text });
 
+    // Grows upward, so a two-line message stays clear of the panel below it.
+    let msgBottom = 0;
+    const placeMsg = () => {
+      const h = Math.max(22, k.formatText({ text: msgObj.text, size: 13, width: W - 80 }).height + 8);
+      msgObj.pos = k.vec2(W / 2, msgBottom - h / 2);
+      msgBacking.height = h;
+      msgBacking.pos = k.vec2(20, msgBottom - h);
+    };
+
     let slim = null;
     const layout = () => {
       if (threeActive() === slim) return;
@@ -122,8 +135,8 @@ export default function register(k, engine) {
       descObj.textSize = whole ? slimSize : textSize;
       descObj.width = whole ? W - 48 : W - 80;
       descObj.pos = k.vec2(W / 2, top + h / 2);
-      msgObj.pos = k.vec2(W / 2, top - 20);
-      msgBacking.pos = k.vec2(20, top - 31);
+      msgBottom = top - 9;
+      placeMsg();
     };
     layout();
     k.onUpdate(layout);
@@ -132,7 +145,8 @@ export default function register(k, engine) {
 
     // Listen for landmark action results
     const onResult = (result) => {
-      msgObj.text = result.message || "Done.";
+      msgObj.text = [result.message || "Done.", result.changes].filter(Boolean).join(" ");
+      placeMsg();
     };
     engine.on("landmarkActionResult", onResult);
     k.onSceneLeave(() => engine.off("landmarkActionResult", onResult));
@@ -166,6 +180,7 @@ export default function register(k, engine) {
 
     let acted = false;
     const btnObjs = [];
+    const menu = [];
 
     actions.forEach((btn, i) => {
       const bx = startX + i * (btnW + btnGap);
@@ -183,11 +198,11 @@ export default function register(k, engine) {
           return;
         }
         if (btn.action === "trade") {
-          showTradeOverlay(landmark, engine);
+          showTradeOverlay(k, landmark, engine);
           return;
         }
         if (btn.action === "talk") {
-          showTalkOverlay(landmark, engine);
+          showTalkOverlay(k, landmark);
           return;
         }
         if (btn.action === "hunt") {
@@ -213,8 +228,10 @@ export default function register(k, engine) {
       ]);
       btnObjs.push({ bg, txt });
 
-      k.onKeyPress(btn.key, choose);
+      keys.on(btn.key, choose);
+      menu.push({ x: bx, y: btnY, w: btnW, h: btnH, act: choose });
     });
+    keys.menu(menu);
 
     // Error recovery
     const onError = ({ message }) => {
@@ -223,6 +240,7 @@ export default function register(k, engine) {
         b.bg.opacity = 0.85;
       }
       msgObj.text = message || 'Something went wrong. Try again.';
+      placeMsg();
     };
     engine.on('error', onError);
     k.onSceneLeave(() => engine.off('error', onError));
@@ -233,6 +251,18 @@ function escHtml(str) {
   const d = document.createElement('div');
   d.textContent = str;
   return d.innerHTML;
+}
+
+// The landmark's own keys rest while its trade or talk panel is open.
+function openOverlayDialog(k, overlay, content, closeBtn) {
+  const close = () => {
+    overlay.classList.remove('active');
+    dialog.close();
+  };
+  const dialog = openDialog(k, { onClose: close });
+  closeBtn.addEventListener('click', close);
+  dialog.list(content);
+  return dialog;
 }
 
 const NPC_DIALOGUE = [
@@ -248,48 +278,77 @@ const NPC_DIALOGUE = [
   "Weather's been unpredictable this year. Pack extra clothing.",
 ];
 
-function showTradeOverlay(landmark, engine) {
+const SUPPLY_NOTE = {
+  insufficient_funds: "You can't afford that.",
+  challenge_restricted: "This week's challenge doesn't allow that.",
+  unmappable_item: "Your party has no use for that.",
+};
+
+function showTradeOverlay(k, landmark, engine) {
   const overlay = document.getElementById('html-overlay');
   const content = overlay.querySelector('.overlay-content') || overlay;
-  const items = landmark.trade_inventory || [];
+  // `gives` is what one purchase adds; the server sends null for goods with no
+  // use on the trail.
+  const items = (landmark.trade_inventory || []).filter((item) => item.gives !== null);
+  let note = '';
+  let busy = false;
 
-  let html = `<h2>${escHtml(landmark.name || 'Trading Post')}</h2>`;
-  if (items.length === 0) {
-    html += `<p>No goods available for trade at this time.</p>`;
-  } else {
-    html += `<div style="margin:1rem 0;">`;
-    items.forEach((item, i) => {
-      const name = escHtml(item.name || item.item || 'Unknown');
-      const cost = item.cost || item.price || 0;
-      html += `<div style="display:flex;justify-content:space-between;align-items:center;padding:0.5rem;margin-bottom:0.4rem;background:rgba(30,20,10,0.5);border:1px solid #5a3510;border-radius:4px;">
-        <span>${name}</span>
-        <button class="trade-buy-btn overlay-choice" data-idx="${i}" style="padding:0.4rem 0.8rem;">Buy ($${(cost / 100).toFixed(2)})</button>
+  const rowHtml = (item, i) => {
+    const price = item.price_1848_cents;
+    const gives = item.gives ? ` <small>${escHtml(engine.formatChange(item.gives.supply, item.gives.amount))}</small>` : '';
+    const off = busy || price > (engine.supplies?.money ?? 0) ? ' disabled' : '';
+    return `<div style="display:flex;justify-content:space-between;align-items:center;gap:0.6rem;padding:0.4rem 0.5rem;margin-bottom:0.4rem;background:rgba(30,20,10,0.5);border:1px solid #5a3510;border-radius:4px;">
+        <span>${i + 1}. ${escHtml(item.item)}${gives}</span>
+        <button class="trade-buy-btn overlay-choice" data-idx="${i}" style="padding:0.4rem 0.8rem;"${off}>Buy (${engine.formatMoney(price)})</button>
       </div>`;
-    });
-    html += `</div>`;
+  };
+
+  const render = () => {
+    const at = document.activeElement?.dataset?.idx;
+    content.innerHTML = `<h2>${escHtml(landmark.name || 'Trading Post')}</h2>`
+      + (items.length
+        ? `<p id="trade-status" role="status">${escHtml(note || `You have ${engine.formatMoney(engine.supplies?.money ?? 0)} and ${engine.formatTotal('food', engine.supplies?.food)} of food.`)}</p>
+           <div style="margin:0.6rem 0;">${items.map(rowHtml).join('')}</div>`
+        : `<p>No goods here that your party can use.</p>`)
+      + `<button id="trade-close" class="overlay-choice" style="margin-top:0.6rem;padding:0.6rem 1.2rem;">Close</button>`;
+    content.querySelector('#trade-close').addEventListener('click', () => dialog.onClose());
+    content.querySelectorAll('.trade-buy-btn').forEach((btn) => btn.addEventListener('click', () => buy(Number(btn.dataset.idx))));
+    if (at !== undefined) (content.querySelector(`[data-idx="${at}"]:not([disabled])`) || content.querySelector('#trade-close')).focus();
+  };
+
+  const onResult = ({ changes }) => {
+    busy = false;
+    note = `${changes}. You have ${engine.formatMoney(engine.supplies.money)} and ${engine.formatTotal('food', engine.supplies.food)} of food.`;
+    render();
+  };
+  const onError = ({ message }) => {
+    busy = false;
+    note = SUPPLY_NOTE[String(message).split(':')[0]] || 'The trade fell through. Try again.';
+    render();
+  };
+  async function buy(i) {
+    if (busy || !items[i] || items[i].price_1848_cents > (engine.supplies?.money ?? 0)) return;
+    busy = true;
+    await engine.resolveLandmark('trade', [{ item: items[i].item, quantity: 1 }]);
   }
-  html += `<button id="trade-close" class="overlay-choice" style="margin-top:1rem;padding:0.6rem 1.2rem;">Close</button>`;
-  content.innerHTML = html;
-  overlay.classList.add('active');
 
-  content.querySelectorAll('.trade-buy-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const idx = parseInt(btn.dataset.idx);
-      const item = items[idx];
-      if (item && engine.purchaseSupplies) {
-        engine.purchaseSupplies([{ item: item.item || item.name, quantity: 1 }]);
-        btn.textContent = 'Bought!';
-        btn.disabled = true;
-      }
-    });
-  });
-
-  document.getElementById('trade-close').addEventListener('click', () => {
+  const close = () => {
+    engine.off('landmarkActionResult', onResult);
+    engine.off('error', onError);
     overlay.classList.remove('active');
-  });
+    dialog.close();
+  };
+  const dialog = openDialog(k, { onClose: close });
+  engine.on('landmarkActionResult', onResult);
+  engine.on('error', onError);
+  k.onSceneLeave(close);
+  render();
+  overlay.classList.add('active');
+  dialog.list(content);
+  items.forEach((_, i) => { if (i < 9) dialog.on(String(i + 1), () => buy(i)); });
 }
 
-function showTalkOverlay(landmark, engine) {
+function showTalkOverlay(k, landmark) {
   const overlay = document.getElementById('html-overlay');
   const content = overlay.querySelector('.overlay-content') || overlay;
   const dialogue = NPC_DIALOGUE[Math.floor(Math.random() * NPC_DIALOGUE.length)];
@@ -301,9 +360,7 @@ function showTalkOverlay(landmark, engine) {
   content.innerHTML = html;
   overlay.classList.add('active');
 
-  document.getElementById('talk-close').addEventListener('click', () => {
-    overlay.classList.remove('active');
-  });
+  openOverlayDialog(k, overlay, content, document.getElementById('talk-close'));
 }
 
 function getDayPhase(dateStr) {

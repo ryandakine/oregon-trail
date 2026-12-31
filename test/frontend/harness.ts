@@ -62,6 +62,15 @@ export const GPU_ARGS = process.env.CI || process.env.OT_GPU === "0"
   ? undefined
   : ["--enable-gpu", "--use-angle=gl", "--ignore-gpu-blocklist"];
 
+// Kaplay gives the new scene's name at once but builds the scene at the end of
+// the frame, so on a slow machine the name alone comes too early. A screen that
+// is really up has opened its keys.
+export const sceneUp = async (page: Page, name: string, timeout = 8000) => {
+  // As text: the test runner would rewrite import() in a function.
+  await page.evaluate(`import("/lib/input.mjs").then((m) => { window.__input = m; })`);
+  await page.waitForFunction(`window.k?.getSceneName?.() === ${JSON.stringify(name)} && !!window.__input.currentScreen()`, null, { timeout });
+};
+
 export async function startHarness(opts: { args?: string[]; blockServiceWorkers?: boolean } = {}): Promise<Harness> {
   // 1. Server — inline like the working debug test. No fancy wrappers.
   const server: Server = createServer((req, res) => {

@@ -2,10 +2,12 @@ import { drawSky, drawMountains, drawHills, drawGround, PALETTE, segmentColor, d
 import { segmentForMiles } from "../lib/segments.mjs";
 import { isAssetReady } from "../lib/assets.mjs";
 import { createJuice } from "../lib/juice.mjs";
+import { openKeys } from "../lib/input.mjs";
 import { yieldSceneryTo3D } from "../three/active.mjs";
 
 export default function register(k, engine) {
   k.scene("arrival", (data) => {
+    const keys = openKeys(k);
     window.audio?.sting("arrival");
     createJuice(k).zoomPunch();
     const W = 640;
@@ -254,7 +256,8 @@ export default function register(k, engine) {
       k.color(...PALETTE.cloud),
     ]);
 
-    k.onKeyPress("n", readNewspaper);
+    keys.on("n", readNewspaper);
+    const menu = [{ x: W / 2 - 200, y: btnY, w: 180, h: 32, act: readNewspaper }];
 
     // Share (Daily Trail)
     if (engine.dailyMode) {
@@ -280,8 +283,10 @@ export default function register(k, engine) {
         k.color(...PALETTE.cloud),
       ]);
 
-      k.onKeyPress("s", shareDaily);
+      keys.on("s", shareDaily);
+      menu.push({ x: W / 2 + 20, y: btnY, w: 160, h: 32, act: shareDaily });
     }
+    keys.menu(menu);
 
     // Tip jar text
     k.add([

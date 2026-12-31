@@ -45,9 +45,9 @@ for (const [name, [shape, query, miles, tone, signature]] of Object.entries(SHOT
   await page.route('**/api/hunt', async (r) => {
     const { shots, signed_state } = r.request().postDataJSON();
     const results = scoreHunt(huntHerd(signed_state.signature), shots);
-    signed_state.state.supplies.ammo -= shots.length;
-    signed_state.state.supplies.food += results.food_gained;
-    await r.fulfill({ json: { signed_state: { ...signed_state, signature: 'next' }, results }, headers: { 'access-control-allow-origin': '*' } });
+    const s = signed_state.state.supplies, entry = (item, delta) => ({ date: signed_state.state.position.date, cause: 'Hunting', item, delta, total: s[item] += delta });
+    const ledger = [entry('food', results.food_gained), entry('ammo', -shots.length)].filter((e) => e.delta);
+    await r.fulfill({ json: { signed_state: { ...signed_state, signature: 'next' }, ledger, results }, headers: { 'access-control-allow-origin': '*' } });
   });
   await page.goto(`${url}/${query}`, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => !!window.engine && window.k?.getSceneName?.() === 'title', null, { timeout: 60000 });
@@ -80,6 +80,13 @@ for (const [name, [shape, query, miles, tone, signature]] of Object.entries(SHOT
   await run(1500);
   await page.waitForTimeout(1200);
   await snap('1-open');
+  if (name === 'phone' || name === 'desk') {
+    await page.keyboard.press('p');
+    await page.waitForTimeout(500);
+    await snap('1b-paused');
+    await page.keyboard.press('p');
+    await page.waitForTimeout(300);
+  }
   const shoot = async () => { const p = await aim(); if (p) await (shape.hasTouch ? page.touchscreen.tap(p.x, p.y) : page.mouse.click(p.x, p.y)); };
   await shoot();
   await page.waitForTimeout(500);
@@ -97,7 +104,7 @@ for (const [name, [shape, query, miles, tone, signature]] of Object.entries(SHOT
   if (name === 'phone') { // the wait on the trail
     await page.evaluate(() => { window.__three.unfreeze(); window.engine._advancePaused = true; window.engine.transition('TRAVEL'); });
     await page.waitForTimeout(1500);
-    await page.evaluate(() => { window.engine._take?.('advance'); window.engine.emit('loading', true); });
+    await page.evaluate(() => { window.engine._busy = { name: 'advance' }; window.engine.emit('loading', true); });
     await page.waitForTimeout(2600);
     await snap('5-waiting');
   }

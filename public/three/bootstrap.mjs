@@ -11,9 +11,11 @@
 // rolling wheels, two oxen with diagonal-pair gaits, two pioneers walking.
 //
 // MOTION MODEL (§3.1): the caravan is STATIONARY at the origin; the WORLD
-// scrolls past along +Z. scrollZ is the total distance traveled; every
-// animation poses as a pure function of scrollZ, so freezeAt(d) renders a
-// deterministic frame for the screenshot harness.
+// scrolls past along +Z. scrollZ is where the caravan stands on the world's own
+// Z axis. The caravan faces -Z, so travelling forward makes scrollZ go DOWN and
+// the ground slides back under it. Everything poses as a pure function of
+// scrollZ, so freezeAt(d) renders a deterministic frame for the screenshot
+// harness.
 //
 // Resilience: if anything here throws, the caller swallows it and the 2D game
 // keeps working. The 3D layer is strictly additive and read-only on engine state.
@@ -1147,14 +1149,15 @@ export function initThree(engine) {
     const ground = (x, z) => (camp ? 0 : terrain.heightAt(tx + x, d + z) - caravan.position.y);
     const still = !!(river || camp || landmark || hunting || death || arrival);
     seatCamera(d);
-    wagon.setPhase(d, { ground });
-    team.setPhase(d, { ground, still, hitch: wagon.hitchPoint(_hitch) });
+    const walked = -d; // wheels, hooves and feet go by ground covered
+    wagon.setPhase(walked, { ground });
+    team.setPhase(walked, { ground, still, hitch: wagon.hitchPoint(_hitch) });
     walkers.forEach((w, i) => {
       const p = w.group.position;
       p.y = ground(p.x, p.z);
       // Walkers face up the trail; at camp they turn to the fire.
       if (camp) w.group.rotation.y = Math.atan2(p.x - camp.fire.group.position.x, p.z - camp.fire.group.position.z);
-      w.setPhase(d + (i ? 1.1 : 0.2), { ground, still });
+      w.setPhase(walked + (i ? 1.1 : 0.2), { ground, still });
     });
     // Overcast darkens the dome + lights BEFORE the sky writes them — driven by
     // weather, or forced grey for the somber death scene.
@@ -1385,11 +1388,11 @@ export function initThree(engine) {
     sampleFrame(dt); // only real rendered frames: past the visible/frozen gate
     if (killed) return; // downgrade() may have just fired — skip this frame's render
     fxTime += dt;
-    if (moving) scrollZ += WAGON_SPEED * dt;
+    if (moving) scrollZ -= WAGON_SPEED * dt; // forward is -Z
     poseLive(scrollZ);
     // Wagon dust: a puff at each rear wheel every ~0.55u of travel (the vfx
     // emitter has no internal gate — per-frame calls would flood the pool).
-    if (moving && scrollZ - lastDustAt > 0.55) {
+    if (moving && lastDustAt - scrollZ > 0.55) {
       lastDustAt = scrollZ;
       const cy = caravan.position.y + 0.1;
       vfx.wagonDust(caravan.position.x - 1.02, cy, 1.25);
@@ -1432,7 +1435,7 @@ export function initThree(engine) {
     // True only while the world is really being drawn. The 2D scenes read this
     // (three/active.mjs) to decide whether to draw their own scenery.
     get active() { return visible && !killed && !contextLost; },
-    // Distance the world has scrolled; stands still while paused or halted.
+    // Where the caravan is; goes down as it travels, stands still while paused or halted.
     get scrollZ() { return scrollZ; },
     // 'glb' once the authored wagon has swapped in, else 'procedural'.
     get wagonModel() { return wagon.model; },

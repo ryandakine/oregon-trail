@@ -10,6 +10,7 @@ import {
   drawGrassTuft,
 } from "../lib/draw.mjs";
 import { createJuice, MOTION_OK } from "../lib/juice.mjs";
+import { openKeys } from "../lib/input.mjs";
 import { isDesktopPointer } from "../render-mode.mjs";
 import { threeActive, yieldSceneryTo3D } from "../three/active.mjs";
 import { createField } from "../lib/hunt-field.mjs";
@@ -33,6 +34,7 @@ export function bagText(hits = {}) {
 
 export default function register(k, engine) {
   k.scene("hunting", () => {
+    const keys = openKeys(k, { pausable: true });
     const W = 640;
     const H = 480;
     const juice = createJuice(k);
@@ -219,9 +221,6 @@ export default function register(k, engine) {
     const animals2D = drawGame(k, field);
     const sight = createSight();
     k.setCursor("crosshair");
-    // The game reads keys off its canvas, and a button on a page over it may have
-    // had the focus last.
-    document.querySelector("canvas:not(#three-canvas)")?.focus();
     k.onSceneLeave(() => { sight.remove(); k.setCursor("default"); });
     // hunt → ending → sending → done | failed.
     // Timed by the clock on the wall: on a slow phone the game's own runs behind.
@@ -258,7 +257,7 @@ export default function register(k, engine) {
 
     // ── Buttons ── big enough for a thumb at any window size.
     const buttons = [];
-    function button(text, place, onPress, { color = PALETTE.hpGreen, keys = [] } = {}) {
+    function button(text, place, onPress, { color = PALETTE.hpGreen, key } = {}) {
       const bg = k.add([k.rect(10, 10, { radius: 8 }), k.pos(0, 0), k.color(...color), k.outline(2, k.rgb(...PALETTE.outline)), k.opacity(0.94), k.area(), k.z(60), "hunt-button"]);
       const words = label(text, 0, 0, 20, "center", 61);
       const b = {
@@ -274,41 +273,55 @@ export default function register(k, engine) {
         },
         show(on) { bg.hidden = words.hidden = bg.paused = !on; },
         name(next) { if (words.text !== next) { words.text = next; b.lay(); } },
+        // For the keyboard's gold ring (lib/input.mjs).
+        spot: () => ({ x: bg.pos.x, y: bg.pos.y, w: bg.width, h: bg.height, act: press }),
       };
       const press = () => { if (!bg.hidden) onPress(); };
       bg.onClick(press);
-      for (const key of keys) k.onKeyPress(key, press);
+      if (key) keys.on(key, press);
       b.lay();
       buttons.push(b);
       return b;
     }
-    const corner = { at: (w, h) => k.vec2(W - w - 8, H - h - 8) };
-    const doneButton = button("Leave", corner, () => {
+    // On the left: Pause and the ledger have the window's right corner.
+    const corner = { at: (w, h) => k.vec2(8, H - h - 8) };
+    const named = (word) => (isDesktopPointer() ? `(D) ${word}` : word);
+    const doneButton = button(named("Leave"), corner, () => {
       if (stage !== "hunt") return;
       if (field.shots.length === 0) leave(); // nothing fired: no rounds, no day, nothing to send
       else field.stop();
-    }, { color: PALETTE.stone, keys: ["escape"] });
+    }, { color: PALETTE.stone, key: "d" });
 
     // The results take the top bar's place, clear of the fallen animals.
-    const PANEL = { x: 60, y: 10, w: 520, h: 128 };
+    const PANEL = { x: 60, y: 10, w: 520, h: 128 }; // as tall as what it holds
     const board = panel(PANEL.x, PANEL.y, PANEL.w, PANEL.h, 56, 0.88);
     const title = k.add([k.text("", { size: 24, width: PANEL.w - 30, align: "center" }), k.pos(W / 2, PANEL.y + 32), k.anchor("center"), k.color(...PALETTE.flowerGold), k.z(57)]);
-    const body = k.add([k.text("", { size: 18, width: PANEL.w - 20, align: "center", lineSpacing: 6 }), k.pos(W / 2, PANEL.y + 86), k.anchor("center"), k.color(...PALETTE.cloud), k.z(57)]);
+    const body = k.add([k.text("", { size: 18, width: PANEL.w - 20, align: "center", lineSpacing: 6 }), k.pos(W / 2, PANEL.y + 58), k.anchor("top"), k.color(...PALETTE.cloud), k.z(57)]);
+    // What moved the food and ammunition since the last stop (engine.ledger).
+    const moved = k.add([k.text("", { size: 15, width: PANEL.w - 20, align: "center", lineSpacing: 4 }), k.pos(W / 2, 0), k.anchor("top"), k.color(...PALETTE.parchment), k.z(57)]);
     const under = { w: 190, at: (w) => k.vec2((W - w) / 2, PANEL.y + PANEL.h + 10) };
     const goOn = button("Continue", under, () => {
       // A last tap at an animal must not close the results before they are read.
       if (inStage() > 1) leave();
-    }, { keys: ["enter", "c"] });
-    const again = button("Try again", { w: 170, at: (w) => k.vec2(W / 2 - w - 6, PANEL.y + PANEL.h + 10) }, () => { if (inStage() > 0.4) send(); }, { keys: ["enter", "t"] });
-    const giveUp = button("Leave it", { w: 170, at: () => k.vec2(W / 2 + 6, PANEL.y + PANEL.h + 10) }, () => { if (inStage() > 0.4) leave(); }, { color: PALETTE.stone, keys: ["escape"] });
-    function showBoard(head, text, ...which) {
-      board.hidden = title.hidden = body.hidden = !head;
+    }, { key: "c" });
+    const again = button("Try again", { w: 170, at: (w) => k.vec2(W / 2 - w - 6, PANEL.y + PANEL.h + 10) }, () => { if (inStage() > 0.4) send(); }, { key: "t" });
+    const giveUp = button("Leave it", { w: 170, at: () => k.vec2(W / 2 + 6, PANEL.y + PANEL.h + 10) }, () => { if (inStage() > 0.4) leave(); }, { color: PALETTE.stone });
+    const tall = (text, size, lineSpacing) => (text ? k.formatText({ text, size, width: PANEL.w - 20, lineSpacing }).height : 0);
+    let choices = [];
+    const mark = () => keys.menu(choices.map((b) => b.spot()));
+    function showBoard(head, text, lines, ...which) {
+      choices = which;
+      board.hidden = title.hidden = body.hidden = moved.hidden = !head;
       for (const o of topBar) o.hidden = !!head;
       title.text = head;
       body.text = text;
-      for (const b of [goOn, again, giveUp]) b.show(which.includes(b));
+      moved.text = lines.join("\n");
+      moved.pos.y = body.pos.y + tall(text, 18, 6) + 8;
+      board.height = PANEL.h = (moved.text ? moved.pos.y + tall(moved.text, 15, 4) : moved.pos.y - 8) + 14 - PANEL.y;
+      for (const b of [goOn, again, giveUp]) { b.show(which.includes(b)); b.lay(); }
+      mark();
     }
-    showBoard("", "");
+    showBoard("", "", []);
 
     function leave() {
       if (stage === "left") return;
@@ -319,7 +332,7 @@ export default function register(k, engine) {
 
     function send() {
       enter("sending");
-      showBoard("", "");
+      showBoard("", "", []);
       say("Bringing in the meat…");
       engine.submitHunt(field.shots, signed);
     }
@@ -350,7 +363,7 @@ export default function register(k, engine) {
     }
 
     function shoot(x, y) {
-      if (stage !== "hunt") return;
+      if (stage !== "hunt" || engine.paused) return;
       sight.aim(x, y);
       const shot = field.fire(x, y, framePerPixel());
       if (!shot.fired) { window.audio?.sting("reload"); return; }
@@ -358,7 +371,7 @@ export default function register(k, engine) {
       window.audio?.sting("gunshot");
       juice.minor({ intensity: 2.5 });
       smoke();
-      if (field.shots.length === 1) { say(""); doneButton.name("Done"); }
+      if (field.shots.length === 1) { say(""); doneButton.name(named("Done")); }
       if (shot.hit) {
         window.audio?.sting("hit");
         if (shot.killed) floatText(`+${shot.food} lb`, x, y - 34);
@@ -379,17 +392,29 @@ export default function register(k, engine) {
       marksman = true;
       sight.aim(p.x, p.y);
     });
-    // By keyboard: arrows aim, space shoots.
-    const AIM = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] };
-    for (const [key, [dx, dy]] of Object.entries(AIM)) {
-      k.onKeyDown(key, () => {
-        if (stage !== "hunt") return;
-        marksman = true;
-        const by = 300 * k.dt(), side = (window.innerWidth * framePerPixel() - W) / 2;
-        sight.aim(Math.min(W + side, Math.max(-side, sight.at.x + dx * by)), Math.min(H, Math.max(60, sight.at.y + dy * by)));
-      });
+    // By keyboard: arrows aim for as long as they are held, space shoots.
+    const AIM = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+    const held = new Set();
+    const hold = (e) => { if (AIM[e.key]) held.add(e.key); };
+    const letGo = (e) => held.delete(e.key);
+    const letAll = () => held.clear();
+    window.addEventListener("keydown", hold);
+    window.addEventListener("keyup", letGo);
+    window.addEventListener("blur", letAll);
+    k.onSceneLeave(() => {
+      window.removeEventListener("keydown", hold);
+      window.removeEventListener("keyup", letGo);
+      window.removeEventListener("blur", letAll);
+    });
+    function aimByKeys() {
+      if (!held.size || stage !== "hunt") return;
+      marksman = true;
+      const by = 300 * k.dt(), side = (window.innerWidth * framePerPixel() - W) / 2;
+      let { x, y } = sight.at;
+      for (const key of held) { x += AIM[key][0] * by; y += AIM[key][1] * by; }
+      sight.aim(Math.min(W + side, Math.max(-side, x)), Math.min(H, Math.max(60, y)));
     }
-    k.onKeyPress("space", () => { marksman = true; shoot(sight.at.x, sight.at.y); });
+    const trigger = keys.on("space", () => { marksman = true; shoot(sight.at.x, sight.at.y); });
 
     // The "turn your phone sideways" page lies over the game: wait for the hunter.
     const covered = () => {
@@ -406,9 +431,10 @@ export default function register(k, engine) {
         shaped = shape;
         field.setAspect(in3D ? window.innerWidth / window.innerHeight : W / H);
         for (const b of buttons) b.lay();
+        if (choices.length) mark();
         sight.aim(sight.at.x, sight.at.y);
       }
-      if (!covered()) field.step(k.dt() * 1000);
+      if (!covered() && !engine.paused) { field.step(k.dt() * 1000); aimByKeys(); }
       animals2D(!in3D);
 
       roundsText.text = `${field.roundsLeft} round${field.roundsLeft === 1 ? "" : "s"}`;
@@ -431,19 +457,20 @@ export default function register(k, engine) {
         if (t >= 1) floats.splice(i, 1);
       }
 
-      if (field.over && !wasOver) {
+      if (field.over && !wasOver && stage === "hunt") {
         wasOver = true;
+        trigger.cancel(); // Space is for the buttons from here on
         doneButton.show(false);
         if (field.shots.length === 0) {
           enter("done");
-          showBoard("You held your fire", "No rounds used, and no day lost.", goOn);
+          showBoard("You held your fire", "No rounds used, and no day lost.", [], goOn);
         } else {
           enter("ending");
           say(ENDINGS[field.why]);
         }
       }
       // Let the last animal fall before the meat is counted.
-      if (stage === "ending" && inStage() > 0.9) send();
+      if (stage === "ending" && inStage() > 0.9 && !engine.paused) send();
     });
 
     const onResults = (results) => {
@@ -452,10 +479,15 @@ export default function register(k, engine) {
       say("");
       const food = results?.food_gained || 0, used = results?.shots || field.shots.length, left = engine.supplies?.ammo || 0;
       if (food > 0) window.audio?.sting("good");
-      const bag = bagText(results?.hits);
+      const bag = bagText(results?.hits), lines = results?.ledger || [];
       showBoard(
         food > 0 ? `You brought back ${food} lb of meat` : "No meat this time",
-        `${bag ? `${bag[0].toUpperCase()}${bag.slice(1)}. ` : ""}${used} round${used === 1 ? "" : "s"} used, ${left} left.\nThe hunt took a day.`,
+        [
+          bag && `${bag[0].toUpperCase()}${bag.slice(1)}.`,
+          !lines.length && `${used} round${used === 1 ? "" : "s"} used, ${left} left.`, // the ledger lines say it too
+          "The hunt took a day.",
+        ].filter(Boolean).join(" "),
+        lines,
         goOn,
       );
     };
@@ -465,10 +497,10 @@ export default function register(k, engine) {
       enter("failed");
       say("");
       if (status >= 400 && status < 500 && status !== 408 && status !== 429) { // a no, not a dropped line
-        showBoard("This hunt could not be counted", "You keep your rounds and lose no day.", goOn);
+        showBoard("This hunt could not be counted", "You keep your rounds and lose no day.", [], goOn);
         return;
       }
-      showBoard("The meat is not counted yet", "The connection dropped. Your shots are saved.\nLeaving loses the meat but costs nothing.", again, giveUp);
+      showBoard("The meat is not counted yet", "The connection dropped. Your shots are saved.\nLeaving loses the meat but costs nothing.", [], again, giveUp);
     };
     engine.on("huntResults", onResults);
     engine.on("huntFailed", onFailed);

@@ -1,4 +1,5 @@
 import { seededRng } from "../lib/draw.mjs";
+import { openKeys } from "../lib/input.mjs";
 
 function hashSeed(str) {
   let h = 0;
@@ -64,6 +65,7 @@ function ensureHtml2Canvas() {
 
 export default function register(k, engine) {
   k.scene("newspaper", (newsData) => {
+    const keys = openKeys(k);
     // No canvas bg needed — newspaper uses its own overlay
     k.add([k.rect(640, 480), k.pos(0, 0), k.color(10, 10, 15), k.opacity(0.95)]);
 
@@ -244,6 +246,10 @@ export default function register(k, engine) {
         } catch (_) {}
       }
     });
+
+    // Focusing Continue must not scroll a long article past its headline.
+    keys.list(overlay, { index: 2 });
+    if (npContent) npContent.scrollTop = 0;
 
     // Close → SHARE scene
     document.getElementById('np-close').addEventListener('click', () => {

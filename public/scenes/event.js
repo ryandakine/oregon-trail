@@ -1,5 +1,6 @@
 import * as draw from "../lib/draw.mjs";
-import { addTopHud, addBottomHud } from "../lib/hud.mjs";
+import { addTopHud, addBottomHud, updateHud } from "../lib/hud.mjs";
+import { openKeys } from "../lib/input.mjs";
 
 const MOTION_OK = !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 const STING_DELTA_KEYS = ["food", "oxen", "spare_parts", "medicine", "clothing", "ammo", "morale"];
@@ -57,12 +58,14 @@ function getDayPhase(dateStr) {
 
 export default function register(k, engine) {
   k.scene("event", (sceneData) => {
+    const keys = openKeys(k, { pausable: true });
     const eventData = sceneData || engine.currentEvent;
     const overlay = document.getElementById("html-overlay");
     const content = overlay.querySelector(".overlay-content");
     let autoTimer = null;
     let resolving = false;
     const choiceButtons = [];
+    const choiceKeys = [];
 
     drawEventBackdrop(k, engine.tone ?? "medium", getDayPhase(engine.currentDate));
 
@@ -76,8 +79,10 @@ export default function register(k, engine) {
       k.z(49),
     ]);
 
-    addTopHud(k, engine);
-    addBottomHud(k, engine);
+    const hud = { top: addTopHud(k, engine), bottom: addBottomHud(k, engine) };
+    const onLedger = () => updateHud(k, engine, hud);
+    engine.on("ledgerChanged", onLedger);
+    k.onSceneLeave(() => engine.off("ledgerChanged", onLedger));
 
     // ── Show HTML overlay ──
     if (!eventData) {
@@ -109,7 +114,7 @@ export default function register(k, engine) {
 
     function clearTypeTimer() {
       if (typeTimer !== null) {
-        clearTimeout(typeTimer);
+        typeTimer.cancel();
         typeTimer = null;
       }
     }
@@ -129,7 +134,7 @@ export default function register(k, engine) {
       if (charIdx < description.length) {
         typewriterEl.textContent += description[charIdx];
         charIdx++;
-        typeTimer = setTimeout(typeNext, typeSpeed);
+        typeTimer = engine.after(typeSpeed, typeNext);
       } else {
         typeTimer = null;
         showChoices();
@@ -149,8 +154,7 @@ export default function register(k, engine) {
       showChoices();
     }
     overlay.addEventListener("click", skipTypewriter);
-    skipKeyHandlers.push(k.onKeyPress("space", skipTypewriter));
-    skipKeyHandlers.push(k.onKeyPress("enter", skipTypewriter));
+    skipKeyHandlers.push(keys.on(["space", "enter"], skipTypewriter));
 
     typeNext();
 
@@ -172,11 +176,12 @@ export default function register(k, engine) {
         if (disabled) b.setAttribute("disabled", "true");
         else b.removeAttribute("disabled");
       }
+      if (!disabled) choiceButtons[0]?.focus();
     }
 
     function clearAutoTimer() {
       if (!autoTimer) return;
-      clearInterval(autoTimer);
+      autoTimer.cancel();
       autoTimer = null;
     }
 
@@ -197,6 +202,8 @@ export default function register(k, engine) {
         btn.addEventListener("click", () => choose(0));
         choicesEl.appendChild(btn);
         choiceButtons.push(btn);
+        choiceKeys.push(keys.on("1", () => choose(0)));
+        keys.list(choicesEl);
         return;
       }
 
@@ -221,7 +228,7 @@ export default function register(k, engine) {
         choicesEl.appendChild(countdownEl);
 
         let countdown = 3;
-        autoTimer = setInterval(() => {
+        const compel = () => {
           countdown--;
           if (countdown <= 0) {
             clearAutoTimer();
@@ -229,15 +236,15 @@ export default function register(k, engine) {
             choose(choices.length - 1);
           } else {
             countdownEl.textContent = `Something compels you... (${countdown}s)`;
+            autoTimer = engine.after(1000, compel);
           }
-        }, 1000);
+        };
+        autoTimer = engine.after(1000, compel);
       }
 
       // Keyboard shortcuts
-      k.onKeyPress("1", () => { if (choices.length >= 1) choose(0); });
-      k.onKeyPress("2", () => { if (choices.length >= 2) choose(1); });
-      k.onKeyPress("3", () => { if (choices.length >= 3) choose(2); });
-      k.onKeyPress("4", () => { if (choices.length >= 4) choose(3); });
+      choices.forEach((_, idx) => choiceKeys.push(keys.on(String(idx + 1), () => choose(idx))));
+      keys.list(choicesEl);
     }
 
     // ── Result beat ──
@@ -245,17 +252,22 @@ export default function register(k, engine) {
     // travel the instant /api/choice resolved, and travel floated the text for
     // ~300ms before its own scene was torn down. Now the panel stays and
     // repaints with what happened, what it cost, and a Continue button.
-    function showResultBeat({ choiceLabel, outcome, deltas }) {
+    function showResultBeat({ choiceLabel, outcome, deltas, ledger = [] }) {
       clearAutoTimer();
       choiceButtons.length = 0;
-      const deltaLine = engine.formatDeltas?.(deltas) || "";
+      // With a ledger, each supply's line says what moved it since the last stop
+      // (rations included), so only health is left to the short form.
+      const deltaLine = [
+        ...ledger,
+        engine.formatDeltas?.(ledger.length ? { health: deltas?.health, died: deltas?.died } : deltas),
+      ].filter(Boolean).join("\n");
       content.innerHTML =
         `<h2>${escapeHtml(title)}</h2>` +
         (choiceLabel
           ? `<p style="color:#b89b5e;font-style:italic;">You chose: ${escapeHtml(choiceLabel)}</p>`
           : "") +
         `<p>${escapeHtml(outcome || "The party moves on.")}</p>` +
-        `<p style="color:#d4a017;font-size:14px;letter-spacing:0.3px;">${escapeHtml(deltaLine || "Nothing in the wagon changed.")}</p>` +
+        `<p style="color:#d4a017;font-size:14px;letter-spacing:0.3px;white-space:pre-line;">${escapeHtml(deltaLine || "Nothing in the wagon changed.")}</p>` +
         `<div id="event-continue" style="margin-top:20px;"></div>`;
       overlay.classList.add("active", "tableau");
 
@@ -264,15 +276,12 @@ export default function register(k, engine) {
       btn.textContent = "Continue";
       btn.addEventListener("click", () => engine.continueFromResult());
       document.getElementById("event-continue").appendChild(btn);
-      requestAnimationFrame(() => btn.focus?.());
+      for (const h of choiceKeys) h.cancel();
+      keys.list(document.getElementById("event-continue"));
 
       const a11y = document.getElementById("a11y-status");
       if (a11y) a11y.textContent = `${outcome || ""} ${deltaLine}`.trim();
 
-      // continueFromResult() is idempotent, so a keypress landing alongside the
-      // focused button's own Enter handler can't double-transition.
-      k.onKeyPress("space", () => engine.continueFromResult());
-      k.onKeyPress("enter", () => engine.continueFromResult());
     }
 
     const onResolved = (payload) => {

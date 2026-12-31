@@ -1,5 +1,8 @@
+import { openKeys } from "../lib/input.mjs";
+
 export default function register(k, engine) {
   k.scene("tone", (data) => {
+    const keys = openKeys(k);
     // Dark background with three diverging paths
     k.add([k.rect(640, 480), k.pos(0, 0), k.color(15, 15, 25), k.opacity(0.95)]);
 
@@ -84,7 +87,7 @@ export default function register(k, engine) {
         `).join('')}
       </div>
       <p class="overlay-text" style="margin-top:1rem;font-size:0.85em;opacity:0.6;">
-        Press 1, 2, or 3 to choose.
+        Press 1, 2, or 3, or use the arrow keys and Enter.
       </p>
       <div id="tone-loading" style="display:none;text-align:center;margin-top:2rem;">
         <p class="overlay-text" style="color:#d4a030;font-size:1.1rem;">Preparing your wagon...</p>
@@ -106,8 +109,6 @@ export default function register(k, engine) {
       content.querySelector('h1').style.display = 'none';
       document.getElementById('tone-loading').style.display = 'block';
 
-      document.removeEventListener('keydown', onKey);
-
       // selectTone is async — it will transition when done
       engine.selectTone(tier);
 
@@ -120,6 +121,7 @@ export default function register(k, engine) {
         retryBtn.textContent = 'Try Again';
         retryBtn.onclick = () => k.go('tone', data);
         loadingEl.appendChild(retryBtn);
+        keys.list(loadingEl);
       };
       engine.on('error', onError);
       k.onSceneLeave(() => engine.off('error', onError));
@@ -129,21 +131,13 @@ export default function register(k, engine) {
       btn.addEventListener('click', () => choose(btn.dataset.tone));
     });
 
-    function onKey(e) {
-      if (e.key === '1') choose('low');
-      else if (e.key === '2') choose('medium');
-      else if (e.key === '3') choose('high');
-    }
-    document.addEventListener('keydown', onKey);
-    k.onSceneLeave(() => {
-      document.removeEventListener('keydown', onKey);
-    });
+    tones.forEach((t, i) => keys.on(String(i + 1), () => choose(t.key)));
+    keys.list(content, { index: tones.findIndex((t) => t.recommended) });
 
     // Clean up overlay when engine transitions away
     const onStateChange = ({ from }) => {
       if (from === 'TONE') {
         overlay.classList.remove('active');
-        document.removeEventListener('keydown', onKey);
       }
     };
     engine.on('stateChange', onStateChange);

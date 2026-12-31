@@ -4,6 +4,7 @@ import { callAnthropic, parseEventResponse, FALLBACK_EVENTS, generateLongNight, 
 import { callLLM, resolveProvider, type LLMProvider } from "./llm";
 import { guardPaidCall, type RateLimitBinding } from "./paid-guard";
 import { advanceDays, applyDailyAttrition, drainPendingEffects, parseMonth } from "./simulation";
+import { Ledger, ledgerFor } from "./ledger";
 import { signState, deepCanonicalize, bufferToHex } from "./hmac";
 import { computeRunScore } from "./scoring";
 import { createShareStub, verifyShareStub } from "./share-stub";
@@ -27,6 +28,7 @@ import type {
   LandmarkRequest,
   HuntRequest,
   HuntResult,
+  TradeItem,
 } from "./types";
 import { getLandmarkById, getSegmentForMile, getTotalTrailDistance } from "./context-loader";
 import ctx from "./historical-context.json";
@@ -574,7 +576,8 @@ export async function handleStore(
       body.purchases,
       env.HMAC_SECRET,
     );
-    return jsonResponse({ signed_state }, 200, origin);
+    const ledger = ledgerFor(verified.state, signed_state.state, "Bought at the general store");
+    return jsonResponse({ signed_state, ledger }, 200, origin);
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "store_error";
     return jsonResponse({ error: message }, 400, origin);
@@ -742,7 +745,11 @@ async function handleAdvance(
       l => l.id === (result.triggerData as any).landmark_id
     );
     if (lm) {
-      result.triggerData = lm;
+      // Which goods the party can use, and what one purchase adds.
+      result.triggerData = {
+        ...lm,
+        trade_inventory: lm.trade_inventory.map((item) => ({ ...item, gives: tradeGives(item) })),
+      };
     }
   }
 
@@ -771,6 +778,7 @@ async function handleAdvance(
   const response: AdvanceResponse = {
     days_advanced: result.summaries.length,
     summaries: result.summaries,
+    ledger: result.ledger,
     trigger: result.trigger,
     trigger_data: triggerData,
     trigger_meta: triggerMeta,
@@ -879,7 +887,8 @@ export async function handleChoice(
     env.HMAC_SECRET,
   );
 
-  return jsonResponse({ signed_state }, 200, origin);
+  const ledger = ledgerFor(verified.state, signed_state.state, body.event.title || "Trail event");
+  return jsonResponse({ signed_state, ledger }, 200, origin);
 }
 
 export async function handleBitterPath(
@@ -957,7 +966,8 @@ export async function handleBitterPath(
 
   const signature = await signState(next, env.HMAC_SECRET);
   const signed_state: SignedGameState = { state: next, signature };
-  return jsonResponse({ signed_state, outcome: effects.bitter_path_taken }, 200, origin);
+  const ledger = ledgerFor(verified.state, next, body.event.title);
+  return jsonResponse({ signed_state, ledger, outcome: effects.bitter_path_taken }, 200, origin);
 }
 
 // Skip endpoint: fires when the player opts out of the Long Night scene via
@@ -1240,6 +1250,7 @@ export async function handleRiver(
 
   const next = structuredClone(verified.state);
   let narrative = "";
+  let cause = "";
   const month = parseInt(next.position.date.split("-")[1], 10);
   const isSpring = month >= 4 && month <= 6;
   const depth = isSpring ? crossing.depth_ft_spring : crossing.depth_ft_summer;
@@ -1249,6 +1260,7 @@ export async function handleRiver(
     const successProb = ((6 - crossing.ford_difficulty) / 5) * oxenMod;
     const success = Math.random() < successProb;
 
+    cause = success ? `Forded ${crossing.name}` : `Fording ${crossing.name} went badly`;
     if (success) {
       narrative = `The party forded ${crossing.name} without incident. The water ran ${depth} feet deep.`;
     } else {
@@ -1275,6 +1287,7 @@ export async function handleRiver(
   } else if (body.choice === "caulk") {
     const success = Math.random() < 0.7;
 
+    cause = success ? `Floated across ${crossing.name}` : `Wagon tipped in ${crossing.name}`;
     if (success) {
       narrative = `The wagon floated across ${crossing.name} without much trouble.`;
     } else {
@@ -1290,7 +1303,7 @@ export async function handleRiver(
           victim.alive = false;
           next.deaths.push({ name: victim.name, date: next.position.date, cause: "drowning", epitaph: null });
         }
-        narrative = `The wagon tipped crossing ${crossing.name}. Lost supplies. ${victim.name} nearly drowned.`;
+        narrative = `The wagon tipped crossing ${crossing.name}. Lost ${foodLoss}lbs of food and ${ammoLoss} rounds. ${victim.name} nearly drowned.`;
       }
     }
     const d = new Date(next.position.date + "T12:00:00Z");
@@ -1306,6 +1319,7 @@ export async function handleRiver(
       return jsonResponse({ error: "insufficient_funds" }, 400, origin);
     }
     next.supplies.money -= cost;
+    cause = `Ferry across ${crossing.name}`;
     narrative = `Paid $${(cost / 100).toFixed(2)} for the ferry across ${crossing.name}. Safe crossing.`;
   }
 
@@ -1319,7 +1333,8 @@ export async function handleRiver(
   }
 
   const signature = await signState(next, env.HMAC_SECRET);
-  return jsonResponse({ signed_state: { state: next, signature }, narrative }, 200, origin);
+  const ledger = ledgerFor(verified.state, next, cause);
+  return jsonResponse({ signed_state: { state: next, signature }, ledger, narrative }, 200, origin);
 }
 
 function mapTradeItemToSupplyKey(itemName: string): keyof GameState["supplies"] | null {
@@ -1331,6 +1346,17 @@ function mapTradeItemToSupplyKey(itemName: string): keyof GameState["supplies"] 
   if (/oxen|ox|mule/.test(lower)) return "oxen";
   if (/wheel|axle|tongue/.test(lower)) return "spare_parts";
   return null;
+}
+
+// What one purchase of a landmark's goods adds to the wagon, or null for goods
+// the party has no use for. Food sold by weight adds that weight; the rest is
+// 1 lb per 5 cents.
+function tradeGives(item: TradeItem): { supply: keyof GameState["supplies"]; amount: number } | null {
+  const supply = mapTradeItemToSupplyKey(item.item);
+  if (!supply) return null;
+  if (supply !== "food") return { supply, amount: 1 };
+  const pounds = item.item.match(/(\d+) lb/);
+  return { supply, amount: pounds ? Number(pounds[1]) : Math.max(1, Math.round(item.price_1848_cents / 5)) };
 }
 
 export async function handleLandmark(
@@ -1355,6 +1381,7 @@ export async function handleLandmark(
   }
 
   const next = structuredClone(verified.state);
+  const ledger = new Ledger(next);
   const historical = ctx as unknown as HistoricalContext;
 
   if (body.action === "rest") {
@@ -1365,6 +1392,7 @@ export async function handleLandmark(
     }
     next.simulation.landmark_rest_used = [...restUsed, body.landmark_id];
 
+    const restDate = next.position.date;
     // Advance date +1 day
     const d = new Date(next.position.date + "T12:00:00Z");
     d.setUTCDate(d.getUTCDate() + 1);
@@ -1375,15 +1403,18 @@ export async function handleLandmark(
       if (!member.alive) continue;
       member.health = Math.min(100, member.health + REST_HEAL_PER_DAY);
     }
+    ledger.note(next, "Day of rest", restDate);
 
     // Deduct food for the day
     const alive = next.party.members.filter(m => m.alive).length;
     const foodPerDay = REST_FOOD_PER_MEMBER_PER_DAY * alive; // filling rations equivalent for rest
     next.supplies.food = Math.max(0, next.supplies.food - foodPerDay);
+    ledger.note(next, "Rations while resting", restDate);
 
     const signature = await signState(next, env.HMAC_SECRET);
     return jsonResponse({
       signed_state: { state: next, signature },
+      ledger: ledger.entries,
       message: "The party rested for a day and recovered some strength.",
     }, 200, origin);
   }
@@ -1416,7 +1447,7 @@ export async function handleLandmark(
   const purchases: { supplyKey: keyof GameState["supplies"]; amount: number; name: string }[] = [];
 
   for (const tradeReq of body.trade_items) {
-    if (!tradeReq.item || typeof tradeReq.quantity !== "number" || tradeReq.quantity <= 0) {
+    if (!tradeReq.item || !Number.isInteger(tradeReq.quantity) || tradeReq.quantity <= 0) {
       return jsonResponse({ error: `invalid_trade_item: ${tradeReq.item}` }, 400, origin);
     }
 
@@ -1427,23 +1458,15 @@ export async function handleLandmark(
       return jsonResponse({ error: `item_not_available: ${tradeReq.item}` }, 400, origin);
     }
 
-    const supplyKey = mapTradeItemToSupplyKey(inventoryItem.item);
-    if (!supplyKey) {
+    const gives = tradeGives(inventoryItem);
+    if (!gives) {
       return jsonResponse({ error: `unmappable_item: ${tradeReq.item}` }, 400, origin);
     }
 
     const cost = inventoryItem.price_1848_cents * tradeReq.quantity;
     totalCost += cost;
 
-    // Calculate supply amount: food items = 1 lb per 5 cents, others = quantity
-    let amount: number;
-    if (supplyKey === "food") {
-      amount = Math.max(1, Math.round((inventoryItem.price_1848_cents * tradeReq.quantity) / 5));
-    } else {
-      amount = tradeReq.quantity;
-    }
-
-    purchases.push({ supplyKey, amount, name: inventoryItem.item });
+    purchases.push({ supplyKey: gives.supply, amount: gives.amount * tradeReq.quantity, name: inventoryItem.item });
   }
 
   if (totalCost > next.supplies.money) {
@@ -1457,9 +1480,11 @@ export async function handleLandmark(
   }
 
   const itemNames = purchases.map(p => p.name).join(", ");
+  ledger.note(next, `Bought ${itemNames} at ${landmark.name}`);
   const signature = await signState(next, env.HMAC_SECRET);
   return jsonResponse({
     signed_state: { state: next, signature },
+    ledger: ledger.entries,
     message: `Traded for ${itemNames} at ${landmark.name}.`,
   }, 200, origin);
 }
@@ -1497,18 +1522,19 @@ export async function handleCamp(
 
   const next = structuredClone(verified.state);
   const notes: string[] = [];
+  const ledger = new Ledger(next);
 
   // Same segment/month derivation advanceDays uses pre-movement (camp does
   // not move, so pre = post).
   const segment = getSegmentForMile(historical, next.position.miles_traveled);
   const month = parseMonth(next.position.date);
   const campDate = next.position.date;
-  const foodConsumed = applyDailyAttrition(next, historical, segment, month, notes);
+  const foodConsumed = applyDailyAttrition(next, historical, segment, month, notes, ledger);
 
   // A camped day is a real day — drain delayed effects too (after attrition,
   // before healing, mirroring advanceDays order) so a player can't camp to stall
   // a festering fuse. The heal loop below already skips members killed here.
-  drainPendingEffects(next, notes);
+  drainPendingEffects(next, notes, ledger);
 
   // Rest healing AFTER attrition — members who died during the tick do not
   // heal. High tier: sanity restore halved (no cheap recovery on horror).
@@ -1524,6 +1550,7 @@ export async function handleCamp(
     member.sanity = Math.min(100, member.sanity + sanityRestore);
     healed.push({ name: member.name, hp_delta: member.health - healthBefore });
   }
+  ledger.note(next, "Day of rest");
 
   // One day passes; miles unchanged.
   const d = new Date(next.position.date + "T12:00:00Z");
@@ -1533,6 +1560,7 @@ export async function handleCamp(
   const signature = await signState(next, env.HMAC_SECRET);
   const response: CampResponse = {
     signed_state: { state: next, signature },
+    ledger: ledger.entries,
     summary: { date: campDate, food_consumed: foodConsumed, healed, notes },
   };
   return jsonResponse(response, 200, origin);
@@ -1605,6 +1633,7 @@ export async function handleHunt(
   const signature = await signState(next, env.HMAC_SECRET);
   return jsonResponse({
     signed_state: { state: next, signature },
+    ledger: ledgerFor(verified.state, next, "Hunting"),
     results,
   }, 200, origin);
 }
