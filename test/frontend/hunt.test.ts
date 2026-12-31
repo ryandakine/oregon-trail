@@ -56,6 +56,7 @@ async function openHunt(page: Page, { ammo = 48, signature = "b", miles = 100, s
     e.transition("HUNTING");
   }, [stateFor(ammo, miles), signature] as [unknown, string]);
   await page.waitForFunction(() => (window.k as Any).getSceneName() === "hunting" && (window.engine as Any).hunt && document.getElementById("hunt-sight"), null, { timeout: 20000 });
+  if (settle) await frames(page); // the first one in 3D can take a slow machine a second
   if (settle) await page.waitForTimeout(650); // the hunt ignores the tail of a double tap, and a second Enter
 }
 const field = (page: Page) => page.evaluate(() => {

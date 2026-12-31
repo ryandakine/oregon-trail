@@ -167,7 +167,7 @@ describe("3D mode is playable", () => {
   const CLICKS: Array<[scene: string, state: string, data: unknown, what: string, method: string, x: number, y: number, args: unknown[]]> = [
     ["travel", "TRAVEL", null, "Hunt", "startHunt", 54, 417, []],
     ["landmark", "LANDMARK", landmarkFx.fort, "Continue", "resolveLandmark", 567, 407, ["continue"]],
-    ["hunting", "HUNTING", null, "Leave", "transition", 584, 449, ["TRAVEL"]],
+    ["hunting", "HUNTING", null, "Leave", "transition", 56, 449, ["TRAVEL"]],
     ["death", "DEATH", WORLD[4][2], "tap to continue", "transition", 320, 450, ["TRAVEL"]],
     ["arrival", "ARRIVAL", null, "Read Newspaper", "generateNewspaper", 210, 445, []],
   ];
